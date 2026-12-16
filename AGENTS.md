@@ -28,8 +28,12 @@ premium than the original — without breaking anything.
 - One logical change per PR. Small, reviewable, reversible.
 
 ## Build & verify (cloud only — phone must not build)
-CI: GitHub Actions `Android CI` (workflow_dispatch + push). Output: signed/unsigned
-`app-arm64-foss-debug.apk` artifact. Do not add local-gradle steps that exceed phone RAM.
+CI: GitHub Actions `Android CI` (workflow_dispatch + push). The workflow installs the
+pinned Android NDK, installs the four Rust Android targets, builds all three Rust JNI
+libraries for all four ABIs via `rust/build_android.sh`, then builds and packages the
+Android app. The Rust build script supports Linux and macOS NDK host toolchains; set
+`ANDROID_NDK_HOME` to override automatic SDK/NDK discovery. Do not add local-gradle
+steps that exceed phone RAM.
 
 ## Quality standard / proof for every task
 - State the **problem** and **expected result**.

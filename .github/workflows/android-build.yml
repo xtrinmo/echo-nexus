@@ -14,6 +14,7 @@ jobs:
   build:
     name: Build Signed APK
     runs-on: ubuntu-latest
+    timeout-minutes: 90
 
     steps:
     - name: Checkout Repository
@@ -27,11 +28,41 @@ jobs:
         java-version: '21'
         distribution: 'temurin'
         cache: gradle
+        cache-dependency-path: |
+          **/*.gradle*
+          **/gradle-wrapper.properties
+          gradle/libs.versions.toml
+          .github/gradle-cache-key
 
     - name: Setup Android NDK
       run: |
-        yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-        $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "ndk;28.2.13676358" || true
+        yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+        test -f "$ANDROID_HOME/ndk/28.2.13676358/source.properties"
+
+    - name: Install Rust Android targets
+      run: |
+        rustup target add \
+          aarch64-linux-android \
+          armv7-linux-androideabi \
+          x86_64-linux-android \
+          i686-linux-android
+
+    - name: Build Rust JNI libraries for all Android ABIs
+      run: bash rust/build_android.sh
+
+    - name: Archive verified Rust JNI libraries and SHA-256 manifest
+      uses: actions/upload-artifact@v7
+      with:
+        name: Rust-Android-JNI-12-ABI
+        path: |
+          audio-dsp/src/main/jniLibs/**/*.so
+          usbaudio/src/main/jniLibs/**/*.so
+          app/src/main/jniLibs/**/*.so
+          build/reports/rust-android-native/manifest.txt
+        if-no-files-found: error
+        retention-days: 14
 
     - name: Cache Robolectric Android Runtime
       uses: actions/cache@v6
@@ -52,11 +83,60 @@ jobs:
           fi
         done
 
-    - name: Run Unit Tests
-      continue-on-error: true
+    - name: Run Required Unit Tests
       run: |
         chmod +x gradlew
-        ./gradlew :core:testDebugUnitTest :lyrics:testDebugUnitTest :app:testUniversalGmsDebugUnitTest
+        ./gradlew --continue --stacktrace --console=plain \
+          :core:testDebugUnitTest \
+          :lyrics:testDebugUnitTest \
+          :app:testUniversalGmsDebugUnitTest
+
+    - name: Summarize Unit Test Results
+      if: always()
+      run: |
+        python3 - <<'PY'
+        from pathlib import Path
+        import os
+        import xml.etree.ElementTree as ET
+
+        reports = sorted(Path('.').rglob('TEST-*.xml'))
+        summary = ['## Required unit test results', '']
+        total = {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0}
+        rows = []
+        for report in reports:
+            try:
+                root = ET.parse(report).getroot()
+            except (ET.ParseError, OSError) as exc:
+                rows.append((str(report), None, str(exc)))
+                continue
+            counts = {key: int(root.attrib.get(key, '0')) for key in total}
+            for key, value in counts.items():
+                total[key] += value
+            rows.append((str(report), counts, root.attrib.get('time', '0')))
+        if not reports:
+            summary.append('No Gradle JUnit XML reports were produced.')
+        else:
+            summary.extend(['| Report | Tests | Failures | Errors | Skipped |', '|---|---:|---:|---:|---:|'])
+            for path, counts, elapsed in rows:
+                if isinstance(counts, dict):
+                    summary.append('| ' + path + ' | ' + ' | '.join(str(counts[k]) for k in ('tests','failures','errors','skipped')) + ' |')
+                else:
+                    summary.append('| ' + path + ' | unreadable | — | — | — |')
+            summary.extend(['', '**Totals:** ' + ', '.join(str(total[k]) + ' ' + k for k in total) + '.'])
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as handle:
+            handle.write('\n'.join(summary) + '\n')
+        PY
+
+    - name: Upload Unit Test Reports
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: Echo-Nexus-Unit-Test-Reports
+        path: |
+          **/build/test-results/**/*.xml
+          **/build/reports/tests/**
+        if-no-files-found: warn
+        retention-days: 14
 
     - name: Decode Keystore
       if: ${{ env.KEYSTORE_BASE64 != '' }}
@@ -91,11 +171,112 @@ jobs:
           -keyalg RSA \
           -validity 10000
         chmod +x gradlew
-        ./gradlew \
+        # Compile release variants serially: parallel Kotlin compiler daemons
+        # exhausted the GitHub runner heap when four ABI variants compiled together.
+        # Revalidate cached Maven metadata and retry resolution against configured repositories.
+        ./gradlew --no-daemon --max-workers=1 --refresh-dependencies --info \
+          -Pkotlin.compiler.execution.strategy=in-process \
           assembleArm64FossRelease \
           assembleArmeabiFossRelease \
           assembleX86_64FossRelease \
           assembleUniversalFossRelease
+
+    - name: Verify APK count, size, SHA-256, signatures and ABI contents
+      shell: bash
+      run: |
+        set -euo pipefail
+        exec > >(tee -a "$GITHUB_STEP_SUMMARY") 2>&1
+
+        echo "## APK verification"
+        mapfile -t APK_FILES < <(find app/build/outputs/apk -type f -name '*.apk' -print | sort)
+        if [ "${#APK_FILES[@]}" -ne 4 ]; then
+          echo "FAIL: expected exactly 4 APKs, found ${#APK_FILES[@]}"
+          printf '%s\n' "${APK_FILES[@]}"
+          exit 1
+        fi
+
+        APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+        if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+          echo "FAIL: Android apksigner not found under $ANDROID_HOME/build-tools"
+          exit 1
+        fi
+        echo "apksigner: $APKSIGNER"
+        echo "APK count: ${#APK_FILES[@]} (expected 4)"
+
+        for apk in "${APK_FILES[@]}"; do
+          rel="${apk#app/build/outputs/apk/}"
+          case "$rel" in
+            arm64Foss/*) expected_abis=(arm64-v8a) ;;
+            armeabiFoss/*) expected_abis=(armeabi-v7a) ;;
+            x86_64Foss/*) expected_abis=(x86_64) ;;
+            universalFoss/*) expected_abis=(arm64-v8a armeabi-v7a x86_64 x86) ;;
+            *)
+              echo "FAIL: unexpected APK variant path: $rel"
+              exit 1
+              ;;
+          esac
+
+          size="$(stat -c '%s' "$apk")"
+          human_size="$(du -h "$apk" | cut -f1)"
+          digest="$(sha256sum "$apk" | awk '{print $1}')"
+          echo
+          echo "### $rel"
+          echo "- Size: $size bytes ($human_size)"
+          echo "- SHA-256: $digest"
+
+          listing="$(mktemp)"
+          unzip -l "$apk" > "$listing"
+          actual_abis="$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+          expected_abi_list="$(printf '%s\n' "${expected_abis[@]}" | sort | tr '\n' ' ' | sed 's/ $//')"
+          if [ "$actual_abis" != "$expected_abi_list" ]; then
+            echo "FAIL: $rel ABI directories are [$actual_abis], expected [$expected_abi_list]"
+            rm -f "$listing"
+            exit 1
+          fi
+          echo "- ABI directories: $actual_abis"
+          for abi in "${expected_abis[@]}"; do
+            for lib in libecho_dsp.so libusbaudio_driver.so libecho_metadata.so; do
+              if ! grep -Eq "[[:space:]]lib/$abi/$lib$" "$listing"; then
+                echo "FAIL: $rel missing lib/$abi/$lib"
+                rm -f "$listing"
+                exit 1
+              fi
+              echo "- ABI verified: $abi / $lib"
+            done
+          done
+          rm -f "$listing"
+
+          echo '#### Android signature verification'
+          "$APKSIGNER" verify --verbose --print-certs "$apk"
+        done
+
+        echo
+        echo "## APK size analysis (largest entries; no extraction)"
+        python3 - "${APK_FILES[@]}" <<'PY'
+        import sys, zipfile
+        from collections import defaultdict
+
+        for path in sys.argv[1:]:
+            print(f"\n### {path}")
+            totals = defaultdict(lambda: [0, 0])
+            with zipfile.ZipFile(path) as zf:
+                entries = [i for i in zf.infolist() if not i.is_dir()]
+                for item in entries:
+                    category = item.filename.split("/", 1)[0]
+                    totals[category][0] += item.file_size
+                    totals[category][1] += item.compress_size
+                print(f"Entries: {len(entries)}")
+                print("Largest entries by uncompressed size (uncompressed / compressed):")
+                for item in sorted(entries, key=lambda x: x.file_size, reverse=True)[:15]:
+                    print(f"  {item.file_size:>12,} / {item.compress_size:>12,} bytes  {item.filename}")
+                print("Top-level content totals (uncompressed / compressed):")
+                for category, sizes in sorted(totals.items(), key=lambda kv: kv[1][0], reverse=True):
+                    print(f"  {sizes[0]:>12,} / {sizes[1]:>12,} bytes  {category}/")
+        PY
+
+        echo
+        echo "PASS: exactly four APKs; required ABI/native libraries present; apksigner verified every APK."
+        echo "APK size breakdown recorded above; review largest entries before deciding whether size reduction is warranted."
 
     - name: Upload per-ABI APKs
       uses: actions/upload-artifact@v7
