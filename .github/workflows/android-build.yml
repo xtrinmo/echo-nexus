@@ -14,6 +14,7 @@ jobs:
   build:
     name: Build Signed APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
     - name: Checkout Repository
@@ -52,11 +53,60 @@ jobs:
           fi
         done
 
-    - name: Run Unit Tests
-      continue-on-error: true
+    - name: Run Required Unit Tests
       run: |
         chmod +x gradlew
-        ./gradlew :core:testDebugUnitTest :lyrics:testDebugUnitTest :app:testUniversalGmsDebugUnitTest
+        ./gradlew --continue --stacktrace --console=plain \
+          :core:testDebugUnitTest \
+          :lyrics:testDebugUnitTest \
+          :app:testUniversalGmsDebugUnitTest
+
+    - name: Summarize Unit Test Results
+      if: always()
+      run: |
+        python3 - <<'PY'
+        from pathlib import Path
+        import os
+        import xml.etree.ElementTree as ET
+
+        reports = sorted(Path('.').rglob('TEST-*.xml'))
+        summary = ['## Required unit test results', '']
+        total = {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0}
+        rows = []
+        for report in reports:
+            try:
+                root = ET.parse(report).getroot()
+            except (ET.ParseError, OSError) as exc:
+                rows.append((str(report), None, str(exc)))
+                continue
+            counts = {key: int(root.attrib.get(key, '0')) for key in total}
+            for key, value in counts.items():
+                total[key] += value
+            rows.append((str(report), counts, root.attrib.get('time', '0')))
+        if not reports:
+            summary.append('No Gradle JUnit XML reports were produced.')
+        else:
+            summary.extend(['| Report | Tests | Failures | Errors | Skipped |', '|---|---:|---:|---:|---:|'])
+            for path, counts, elapsed in rows:
+                if isinstance(counts, dict):
+                    summary.append('| ' + path + ' | ' + ' | '.join(str(counts[k]) for k in ('tests','failures','errors','skipped')) + ' |')
+                else:
+                    summary.append('| ' + path + ' | unreadable | — | — | — |')
+            summary.extend(['', '**Totals:** ' + ', '.join(str(total[k]) + ' ' + k for k in total) + '.'])
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as handle:
+            handle.write('\n'.join(summary) + '\n')
+        PY
+
+    - name: Upload Unit Test Reports
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: Echo-Nexus-Unit-Test-Reports
+        path: |
+          **/build/test-results/**/*.xml
+          **/build/reports/tests/**
+        if-no-files-found: warn
+        retention-days: 14
 
     - name: Decode Keystore
       if: ${{ env.KEYSTORE_BASE64 != '' }}
