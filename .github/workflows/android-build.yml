@@ -76,7 +76,7 @@ jobs:
         chmod +x gradlew
         ./gradlew assembleUniversalGmsRelease
 
-    - name: Build Debug APK (fork PR fallback without signing)
+    - name: Build per-ABI Release APKs (debug-signed, minified)
       if: ${{ env.KEYSTORE_BASE64 == '' }}
       env:
         KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -91,10 +91,54 @@ jobs:
           -keyalg RSA \
           -validity 10000
         chmod +x gradlew
-        ./gradlew assembleUniversalFossDebug
+        ./gradlew \
+          assembleArm64FossRelease \
+          assembleArmeabiFossRelease \
+          assembleX86_64FossRelease \
+          assembleUniversalFossRelease
 
-    - name: Upload Universal APK
+    - name: Upload per-ABI APKs
       uses: actions/upload-artifact@v7
       with:
-        name: Echo-Nexus-Universal-APK
+        name: Echo-Nexus-APKs
         path: app/build/outputs/apk/**/*.apk
+
+  release:
+    name: Publish Release
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Download built APKs
+      uses: actions/download-artifact@v7
+      with:
+        name: Echo-Nexus-APKs
+        path: dist
+
+    - name: Create or update GitHub Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        TAG="nexus-latest"
+        gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Echo Nexus — latest build" \
+            --notes "Automated cloud build from main (${GITHUB_SHA}). Pick the APK for your device; if unsure use universal." \
+            --latest
+        declare -A LABEL=( [arm64]="arm64-v8a" [armeabi]="armeabi-v7a" [x86_64]="x86_64" [universal]="universal" )
+        find dist -name '*.apk' -print0 | while IFS= read -r -d '' f; do
+          base=$(basename "$f")
+          key="universal"
+          case "$base" in
+            *arm64*) key="arm64" ;;
+            *armeabi*) key="armeabi" ;;
+            *x86_64*) key="x86_64" ;;
+            *universal*) key="universal" ;;
+          esac
+          out="EchoNexus-${LABEL[$key]}.apk"
+          cp "$f" "$out"
+          echo "Uploading $out ($(du -h "$f" | cut -f1))"
+          gh release upload "$TAG" "$out" --repo "$GITHUB_REPOSITORY" --clobber
+        done
