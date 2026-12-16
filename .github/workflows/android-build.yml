@@ -437,7 +437,7 @@ jobs:
           bytes="$(stat -c '%s' "$asset")"
           human="$(du -h "$asset" | cut -f1)"
           digest="$(sha256sum "$asset" | awk '{print $1}')"
-          echo "| [${asset}](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${asset}) | ${DEVICE[$key]} | ${human} (${bytes} bytes) | `$digest` |" >> "$NOTES"
+          echo "| [${asset}](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${asset}) | ${DEVICE[$key]} | ${human} (${bytes} bytes) | $digest |" >> "$NOTES"
           echo "Uploading $asset — $human — SHA-256 $digest"
           gh release upload "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --clobber
         done
