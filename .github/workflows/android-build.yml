@@ -323,15 +323,23 @@ jobs:
         profile: pixel_2
         disable-animations: true
         script: |
-          set -euo pipefail
-          mapfile -t APKS < <(find dist -type f -name '*universal*foss*release*.apk' -print)
-          if [ "${#APKS[@]}" -ne 1 ]; then
-            echo "Expected exactly one universal FOSS release APK; found ${#APKS[@]}"
+          # The runner invokes this script with /usr/bin/sh. Keep it POSIX-compatible.
+          # Avoid Bash-only arrays, mapfile, process substitution, and pipefail.
+          set -eu
+
+          APK_COUNT="$(find dist -type f -name '*universal*foss*release*.apk' -print | wc -l | tr -d ' ')"
+          if [ "$APK_COUNT" -ne 1 ]; then
+            echo "Expected exactly one universal FOSS release APK; found $APK_COUNT"
             find dist -type f -name '*.apk' -print
             exit 1
           fi
 
-          APK="${APKS[0]}"
+          APK="$(find dist -type f -name '*universal*foss*release*.apk' -print | sed -n '1p')"
+          if [ -z "$APK" ]; then
+            echo "FAIL: universal FOSS release APK path is empty"
+            exit 1
+          fi
+
           echo "Installing: $APK"
           adb install -r "$APK"
           adb shell am force-stop echo.music.iad1tya
@@ -354,7 +362,6 @@ jobs:
           fi
 
           echo "PASS: universal APK installed; MainActivity launched; process $PID remained alive for 20 seconds; no fatal AndroidRuntime exception."
-
     - name: Preserve emulator runtime log
       if: always()
       uses: actions/upload-artifact@v7
