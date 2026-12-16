@@ -30,8 +30,21 @@ jobs:
 
     - name: Setup Android NDK
       run: |
-        yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-        $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "ndk;28.2.13676358" || true
+        yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+        test -f "$ANDROID_HOME/ndk/28.2.13676358/source.properties"
+
+    - name: Install Rust Android targets
+      run: |
+        rustup target add \
+          aarch64-linux-android \
+          armv7-linux-androideabi \
+          x86_64-linux-android \
+          i686-linux-android
+
+    - name: Build Rust JNI libraries for all Android ABIs
+      run: bash rust/build_android.sh
 
     - name: Cache Robolectric Android Runtime
       uses: actions/cache@v6
