@@ -91,7 +91,7 @@ jobs:
           -keyalg RSA \
           -validity 10000
         chmod +x gradlew
-        ./gradlew assembleUniversalFossDebug
+        ./gradlew assembleArm64FossDebug
 
     - name: Upload Universal APK
       uses: actions/upload-artifact@v7
