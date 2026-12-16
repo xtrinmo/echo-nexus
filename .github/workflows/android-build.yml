@@ -28,6 +28,11 @@ jobs:
         java-version: '21'
         distribution: 'temurin'
         cache: gradle
+        cache-dependency-path: |
+          **/*.gradle*
+          **/gradle-wrapper.properties
+          gradle/libs.versions.toml
+          .github/gradle-cache-key
 
     - name: Setup Android NDK
       run: |
