@@ -175,6 +175,95 @@ jobs:
           assembleX86_64FossRelease \
           assembleUniversalFossRelease
 
+    - name: Verify APK count, size, SHA-256, signatures and ABI contents
+      shell: bash
+      run: |
+        set -euo pipefail
+        exec > >(tee -a "$GITHUB_STEP_SUMMARY") 2>&1
+
+        echo "## APK verification"
+        mapfile -t APK_FILES < <(find app/build/outputs/apk -type f -name '*.apk' -print | sort)
+        if [ "${#APK_FILES[@]}" -ne 4 ]; then
+          echo "FAIL: expected exactly 4 APKs, found ${#APK_FILES[@]}"
+          printf '%s\\n' "${APK_FILES[@]}"
+          exit 1
+        fi
+
+        APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+        if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+          echo "FAIL: Android apksigner not found under $ANDROID_HOME/build-tools"
+          exit 1
+        fi
+        echo "apksigner: $APKSIGNER"
+        echo "APK count: ${#APK_FILES[@]} (expected 4)"
+
+        for apk in "${APK_FILES[@]}"; do
+          rel="${apk#app/build/outputs/apk/}"
+          case "$rel" in
+            arm64Foss/*) expected_abis=(arm64-v8a) ;;
+            armeabiFoss/*) expected_abis=(armeabi-v7a) ;;
+            x86_64Foss/*) expected_abis=(x86_64) ;;
+            universalFoss/*) expected_abis=(arm64-v8a armeabi-v7a x86_64 x86) ;;
+            *)
+              echo "FAIL: unexpected APK variant path: $rel"
+              exit 1
+              ;;
+          esac
+
+          size="$(stat -c '%s' "$apk")"
+          human_size="$(du -h "$apk" | cut -f1)"
+          digest="$(sha256sum "$apk" | awk '{print $1}')"
+          echo
+          echo "### $rel"
+          echo "- Size: $size bytes ($human_size)"
+          echo "- SHA-256: $digest"
+
+          listing="$(mktemp)"
+          unzip -l "$apk" > "$listing"
+          for abi in "${expected_abis[@]}"; do
+            for lib in libecho_dsp.so libusbaudio_driver.so libecho_metadata.so; do
+              if ! grep -Eq "[[:space:]]lib/$abi/$lib$" "$listing"; then
+                echo "FAIL: $rel missing lib/$abi/$lib"
+                rm -f "$listing"
+                exit 1
+              fi
+              echo "- ABI verified: $abi / $lib"
+            done
+          done
+          rm -f "$listing"
+
+          echo '#### Android signature verification'
+          "$APKSIGNER" verify --verbose --print-certs "$apk"
+        done
+
+        echo
+        echo "## APK size analysis (largest entries; no extraction)"
+        python3 - "${APK_FILES[@]}" <<'PY'
+        import sys, zipfile
+        from collections import defaultdict
+
+        for path in sys.argv[1:]:
+            print(f"\\n### {path}")
+            totals = defaultdict(lambda: [0, 0])
+            with zipfile.ZipFile(path) as zf:
+                entries = [i for i in zf.infolist() if not i.is_dir()]
+                for item in entries:
+                    category = item.filename.split("/", 1)[0]
+                    totals[category][0] += item.file_size
+                    totals[category][1] += item.compress_size
+                print(f"Entries: {len(entries)}")
+                print("Largest entries by uncompressed size (uncompressed / compressed):")
+                for item in sorted(entries, key=lambda x: x.file_size, reverse=True)[:15]:
+                    print(f"  {item.file_size:>12,} / {item.compress_size:>12,} bytes  {item.filename}")
+                print("Top-level content totals (uncompressed / compressed):")
+                for category, sizes in sorted(totals.items(), key=lambda kv: kv[1][0], reverse=True):
+                    print(f"  {sizes[0]:>12,} / {sizes[1]:>12,} bytes  {category}/")
+        PY
+
+        echo
+        echo "PASS: exactly four APKs; required ABI/native libraries present; apksigner verified every APK."
+        echo "APK size breakdown recorded above; review largest entries before deciding whether size reduction is warranted."
+
     - name: Upload per-ABI APKs
       uses: actions/upload-artifact@v7
       with:
