@@ -79,18 +79,64 @@ build_abi() {
 
   local target_out="$RUST_DIR/target/$rust_target/release"
   local -a libraries=(
-    "libecho_dsp.so:$ROOT_DIR/audio-dsp/src/main/jniLibs/$android_abi/libecho_dsp.so"
-    "libusbaudio_driver.so:$ROOT_DIR/usbaudio/src/main/jniLibs/$android_abi/libusbaudio_driver.so"
-    "libecho_metadata.so:$ROOT_DIR/app/src/main/jniLibs/$android_abi/libecho_metadata.so"
+    "libecho_dsp.so:$ROOT_DIR/audio-dsp/src/main/jniLibs/$android_abi/libecho_dsp.so:Java_echo_music_dsp_core_NativeDspBridge_nativeEqCreate,Java_echo_music_dsp_core_NativeDspBridge_nativeEqProcessPcm16,Java_echo_music_dsp_core_NativeDspBridge_nativeReverbProcessPcm16,Java_echo_music_dsp_core_NativeDspBridge_nativeDuckProcessPcm16"
+    "libusbaudio_driver.so:$ROOT_DIR/usbaudio/src/main/jniLibs/$android_abi/libusbaudio_driver.so:Java_echo_music_usbaudio_UsbAudioDriver_nativeGetVersion,Java_echo_music_usbaudio_UsbAudioDriver_nativeParseDescriptors,Java_echo_music_usbaudio_UsbAudioDriver_nativeStartStream,Java_echo_music_usbaudio_UsbAudioDriver_nativeWriteAudio"
+    "libecho_metadata.so:$ROOT_DIR/app/src/main/jniLibs/$android_abi/libecho_metadata.so:Java_com_music_echo_metadata_cleaner_NativeMetadataCleaner_nativeClean"
   )
+
+  local readelf="$TOOLCHAIN/llvm-readelf"
+  local nm="$TOOLCHAIN/llvm-nm"
+  [[ -x "$readelf" ]] || fail "NDK llvm-readelf is missing: $readelf"
+  [[ -x "$nm" ]] || fail "NDK llvm-nm is missing: $nm"
+
+  case "$android_abi" in
+    arm64-v8a) expected_machine="AArch64" ;;
+    armeabi-v7a) expected_machine="ARM" ;;
+    x86_64) expected_machine="Advanced Micro Devices X86-64" ;;
+    x86) expected_machine="Intel 80386" ;;
+    *) fail "No ELF machine mapping for Android ABI: $android_abi" ;;
+  esac
+
+  local manifest_dir="$ROOT_DIR/build/reports/rust-android-native"
+  mkdir -p "$manifest_dir"
+  local manifest="$manifest_dir/manifest.txt"
+  : > "$manifest"
 
   for entry in "${libraries[@]}"; do
     local source="${entry%%:*}"
-    local destination="${entry#*:}"
-    [[ -s "$target_out/$source" ]] || fail "Expected Rust library was not produced: $target_out/$source"
+    local remainder="${entry#*:}"
+    local destination="${remainder%%:*}"
+    local symbols_csv="${remainder#*:}"
+    local built="$target_out/$source"
+    [[ -s "$built" ]] || fail "Expected Rust library was not produced: $built"
     mkdir -p "$(dirname "$destination")"
-    install -m 0644 "$target_out/$source" "$destination"
-    echo "Verified: $destination"
+    install -m 0644 "$built" "$destination"
+    [[ -s "$destination" ]] || fail "Copied JNI library is empty: $destination"
+
+    local machine
+    machine="$("$readelf" -h "$destination" | awk -F: '/^[[:space:]]*Machine:/ { sub(/^[[:space:]]*/, "", $2); print $2; exit }')"
+    [[ "$machine" == "$expected_machine" ]] ||
+      fail "Wrong ELF machine for $android_abi: $destination reports '$machine', expected '$expected_machine'"
+
+    local exported
+    exported="$("$nm" -D --defined-only "$destination")"
+    local -a expected_symbols
+    IFS=',' read -r -a expected_symbols <<< "$symbols_csv"
+    for symbol in "${expected_symbols[@]}"; do
+      grep -Fq "$symbol" <<< "$exported" ||
+        fail "Missing JNI export '$symbol' in $destination"
+    done
+
+    local size
+    size="$(wc -c < "$destination" | tr -d ' ')"
+    local digest
+    if command -v sha256sum >/dev/null 2>&1; then
+      digest="$(sha256sum "$destination" | awk '{print $1}')"
+    else
+      digest="$(shasum -a 256 "$destination" | awk '{print $1}')"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$android_abi" "$source" "$size" "$machine" "$digest" >> "$manifest"
+    echo "Verified ELF + JNI exports: $destination ($size bytes, $machine)"
   done
 }
 
