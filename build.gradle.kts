@@ -1,6 +1,4 @@
 plugins {
-    id("com.diffplug.spotless") version "8.12.0"
-
     alias(libs.plugins.hilt) apply (false)
     alias(libs.plugins.kotlin.ksp) apply (false)
     alias(libs.plugins.kotlin.serialization) apply false
@@ -27,18 +25,6 @@ buildscript {
 // }
 
 subprojects {
-    apply(plugin = "com.diffplug.spotless")
-    configure<com.diffplug.gradle.spotless.SpotlessExtension> {
-        kotlin {
-            target("**/*.kt")
-            ktfmt().googleStyle()
-        }
-        kotlinGradle {
-            target("*.gradle.kts")
-            ktfmt().googleStyle()
-        }
-    }
-
     tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
         compilerOptions {
             if (project.findProperty("enableComposeCompilerReports") == "true") {
