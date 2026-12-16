@@ -46,6 +46,18 @@ jobs:
     - name: Build Rust JNI libraries for all Android ABIs
       run: bash rust/build_android.sh
 
+    - name: Archive verified Rust JNI libraries and SHA-256 manifest
+      uses: actions/upload-artifact@v7
+      with:
+        name: Rust-Android-JNI-12-ABI
+        path: |
+          audio-dsp/src/main/jniLibs/**/*.so
+          usbaudio/src/main/jniLibs/**/*.so
+          app/src/main/jniLibs/**/*.so
+          build/reports/rust-android-native/manifest.txt
+        if-no-files-found: error
+        retention-days: 14
+
     - name: Cache Robolectric Android Runtime
       uses: actions/cache@v6
       with:
