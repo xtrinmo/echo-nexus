@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PATH="$HOME/.cargo/bin:$PATH"
+
 # Build every Rust JNI library for the Android ABIs shipped by Echo Nexus.
 # Supports Linux and macOS NDK host toolchains; API 26 matches app minSdk.
 
