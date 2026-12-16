@@ -173,7 +173,8 @@ jobs:
         chmod +x gradlew
         # Compile release variants serially: parallel Kotlin compiler daemons
         # exhausted the GitHub runner heap when four ABI variants compiled together.
-        ./gradlew --no-daemon --max-workers=1 \
+        # Revalidate cached Maven metadata and retry resolution against configured repositories.
+        ./gradlew --no-daemon --max-workers=1 --refresh-dependencies --info \
           -Pkotlin.compiler.execution.strategy=in-process \
           assembleArm64FossRelease \
           assembleArmeabiFossRelease \
