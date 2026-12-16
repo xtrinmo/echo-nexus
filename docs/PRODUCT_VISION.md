@@ -56,21 +56,46 @@ The project should earn trust through transparency and contribution quality.
 - Avoid artificial activity metrics, inflated feature counts and unsupported superiority claims.
 - Make important product and architecture decisions reviewable through issues and decision records.
 
-## 2.1 Technology and language policy: minimum necessary complexity
+## 2.1 Technology architecture: Rust core, Kotlin GUI
 
-Echo-Nexus is not a programming-language showcase. Every additional language, runtime, framework, build chain or platform adapter creates maintenance, testing, security and contributor costs. Add one only when a concrete requirement cannot be met well by the existing stack.
+Echo-Nexus should use a deliberately small, practical application stack:
 
-- **Android application default:** Kotlin + Jetpack Compose + AndroidX/Media3, following the existing project architecture.
-- **Existing native code:** retain and maintain Rust/C/C++ modules where they already provide a verified capability or measurable benefit. Do not expand native code merely for novelty.
-- **New Rust modules:** require a written decision showing why Kotlin/Android APIs are insufficient or why Rust provides a material, benchmarkable advantage, plus JNI/FFI ownership, ABI coverage, tests and maintenance plan.
-- **No gratuitous languages:** do not introduce JavaScript/TypeScript, Python, Go, Swift, C#, or another language for app features, tooling or services unless a specific requirement justifies it and the owner/maintainers can support it.
-- **Avoid duplicate implementations:** one authoritative implementation per feature; no parallel stacks or wrappers that add no user-visible value.
-- **Prefer existing dependencies and platform APIs:** before adding a framework or service, verify whether the current stack already solves the problem.
-- **Cross-platform expansion:** do not add platform-specific languages/toolchains until that platform is approved as an actual delivery target with maintainers, CI and test devices.
-- **Decision record required:** every new language/runtime/framework must document the problem, alternatives considered, measured benefit, ongoing cost, security surface and rollback plan.
+- **Rust is the platform-independent product core.** Over time, move domain rules, playback orchestration, queue/state transitions, audio processing, metadata normalization, library logic, sync protocol and other reusable engine behavior into well-defined Rust crates.
+- **Kotlin + Jetpack Compose is the Android GUI and platform adapter.** Kotlin owns Android UI, lifecycle, permissions, MediaSession/Media3 integration where Android APIs require it, platform services and the boundary to the Rust core.
+- **Keep the boundary explicit.** Prefer a small, versioned JNI interface with typed request/result models, documented threading, cancellation, error mapping and ownership rules. Do not expose Rust implementation details throughout UI code.
+- **Do not add a third application language by default.** C/C++ may remain behind a narrow adapter when an Android/NDK API or existing native dependency requires it. It should not become a second competing domain core.
+- **Cross-platform GUI direction:** first stabilize the Rust core and Android Kotlin interface. Evaluate Kotlin Multiplatform/Compose Multiplatform for additional GUI targets before introducing Swift, Dart, JavaScript/TypeScript, C# or another UI stack. Native platform-specific code is permitted only for a documented platform requirement.
+- **No parallel implementations.** Each domain capability must have one authoritative implementation. Kotlin should call the Rust core rather than reimplementing the same business rules; temporary migration adapters must have an owner, parity tests and a removal condition.
+- **Do not perform a blind rewrite.** Preserve working behavior while migrating one bounded capability at a time. Compare old and new behavior with fixtures, contract tests and regression tests before switching the production path.
+- **Keep build tooling proportional.** Use Cargo for Rust and the existing Gradle/Android toolchain for the app. Avoid extra package managers, code generators, runtimes and wrapper layers unless they solve a demonstrated problem.
 
-The default decision is **do not add another language or runtime**. Simplicity is an engineering quality attribute, not a limitation.
+The target is **Rust for the engine, Kotlin for the Android experience, and the smallest possible native/platform glue**. This is an architectural direction, not a claim that the migration is complete.
 
+## 2.2 Practical Rust-core migration gates
+
+A module is not considered migrated merely because a Rust crate or JNI function exists. Each migration must:
+
+1. Identify the current source of truth, callers, data contracts and user-visible behavior.
+2. Define a Rust API that is independent of Android UI and can be tested on a host machine where practical.
+3. Provide deterministic unit tests and fixtures for edge cases, errors and backward compatibility.
+4. Add JNI integration tests or Android instrumentation coverage for the platform boundary.
+5. Verify threading, cancellation, memory ownership, panic containment and error conversion.
+6. Build and package every supported Android ABI from source in CI; do not rely on untracked or stale prebuilt shared libraries.
+7. Compare behavior and performance against the existing implementation on representative real devices.
+8. Switch callers only after parity and rollback are demonstrated; remove the old implementation only after usage and compatibility checks.
+9. Update architecture documentation, module ownership and contributor build instructions.
+
+### Migration order
+
+Use dependency-aware slices, not a repository-wide rewrite:
+
+- **Stage 0 — Foundation:** reproducible Cargo/NDK builds, CI ABI matrix, JNI contract conventions, native test strategy and an inventory of every current Kotlin/native implementation.
+- **Stage 1 — Pure domain logic:** migrate platform-independent logic with clear inputs/outputs first (for example metadata normalization and queue/domain rules), where tests can prove parity.
+- **Stage 2 — Audio engine:** consolidate DSP and playback-engine responsibilities behind Rust APIs; retain Android Media3/MediaSession integration in Kotlin where platform APIs are required.
+- **Stage 3 — Library and sync core:** move portable data/domain rules and sync protocol into Rust only after persistence, migrations, offline behavior and conflict rules are specified and tested.
+- **Stage 4 — Platform expansion:** reuse the Rust core for additional clients; choose the GUI strategy after a working Android product and platform feasibility evidence exist.
+
+Do not set calendar deadlines or claim a stage complete without the required evidence.
 ## 2. Experience principles
 
 1. **Clarity before spectacle.** The user should understand what is happening and what they can do next.
