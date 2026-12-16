@@ -56,6 +56,21 @@ The project should earn trust through transparency and contribution quality.
 - Avoid artificial activity metrics, inflated feature counts and unsupported superiority claims.
 - Make important product and architecture decisions reviewable through issues and decision records.
 
+## 2.1 Technology and language policy: minimum necessary complexity
+
+Echo-Nexus is not a programming-language showcase. Every additional language, runtime, framework, build chain or platform adapter creates maintenance, testing, security and contributor costs. Add one only when a concrete requirement cannot be met well by the existing stack.
+
+- **Android application default:** Kotlin + Jetpack Compose + AndroidX/Media3, following the existing project architecture.
+- **Existing native code:** retain and maintain Rust/C/C++ modules where they already provide a verified capability or measurable benefit. Do not expand native code merely for novelty.
+- **New Rust modules:** require a written decision showing why Kotlin/Android APIs are insufficient or why Rust provides a material, benchmarkable advantage, plus JNI/FFI ownership, ABI coverage, tests and maintenance plan.
+- **No gratuitous languages:** do not introduce JavaScript/TypeScript, Python, Go, Swift, C#, or another language for app features, tooling or services unless a specific requirement justifies it and the owner/maintainers can support it.
+- **Avoid duplicate implementations:** one authoritative implementation per feature; no parallel stacks or wrappers that add no user-visible value.
+- **Prefer existing dependencies and platform APIs:** before adding a framework or service, verify whether the current stack already solves the problem.
+- **Cross-platform expansion:** do not add platform-specific languages/toolchains until that platform is approved as an actual delivery target with maintainers, CI and test devices.
+- **Decision record required:** every new language/runtime/framework must document the problem, alternatives considered, measured benefit, ongoing cost, security surface and rollback plan.
+
+The default decision is **do not add another language or runtime**. Simplicity is an engineering quality attribute, not a limitation.
+
 ## 2. Experience principles
 
 1. **Clarity before spectacle.** The user should understand what is happening and what they can do next.
