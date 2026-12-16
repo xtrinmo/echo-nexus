@@ -100,7 +100,7 @@ build_abi() {
   local manifest_dir="$ROOT_DIR/build/reports/rust-android-native"
   mkdir -p "$manifest_dir"
   local manifest="$manifest_dir/manifest.txt"
-  : > "$manifest"
+  [[ -f "$manifest" ]] || : > "$manifest"
 
   for entry in "${libraries[@]}"; do
     local source="${entry%%:*}"
@@ -145,4 +145,9 @@ build_abi "armv7-linux-androideabi" "armeabi-v7a" "armv7a-linux-androideabi"
 build_abi "x86_64-linux-android" "x86_64" "x86_64-linux-android"
 build_abi "i686-linux-android" "x86" "i686-linux-android"
 
-echo "=== All Rust Android JNI libraries built and copied successfully ==="
+manifest="$ROOT_DIR/build/reports/rust-android-native/manifest.txt"
+[[ -s "$manifest" ]] || fail "Rust Android artifact manifest is missing or empty."
+manifest_count="$(wc -l < "$manifest" | tr -d ' ')"
+[[ "$manifest_count" == "12" ]] || fail "Expected 12 verified JNI libraries, found $manifest_count."
+echo "=== Verified exactly 12 Rust Android JNI libraries across four ABIs ==="
+cat "$manifest"
