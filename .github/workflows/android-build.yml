@@ -185,7 +185,7 @@ jobs:
         mapfile -t APK_FILES < <(find app/build/outputs/apk -type f -name '*.apk' -print | sort)
         if [ "${#APK_FILES[@]}" -ne 4 ]; then
           echo "FAIL: expected exactly 4 APKs, found ${#APK_FILES[@]}"
-          printf '%s\\n' "${APK_FILES[@]}"
+          printf '%s\n' "${APK_FILES[@]}"
           exit 1
         fi
 
@@ -220,8 +220,8 @@ jobs:
 
           listing="$(mktemp)"
           unzip -l "$apk" > "$listing"
-          actual_abis="$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u | tr '\\n' ' ' | sed 's/ $//')"
-          expected_abi_list="$(printf '%s\\n' "${expected_abis[@]}" | sort | tr '\\n' ' ' | sed 's/ $//')"
+          actual_abis="$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+          expected_abi_list="$(printf '%s\n' "${expected_abis[@]}" | sort | tr '\n' ' ' | sed 's/ $//')"
           if [ "$actual_abis" != "$expected_abi_list" ]; then
             echo "FAIL: $rel ABI directories are [$actual_abis], expected [$expected_abi_list]"
             rm -f "$listing"
@@ -251,7 +251,7 @@ jobs:
         from collections import defaultdict
 
         for path in sys.argv[1:]:
-            print(f"\\n### {path}")
+            print(f"\n### {path}")
             totals = defaultdict(lambda: [0, 0])
             with zipfile.ZipFile(path) as zf:
                 entries = [i for i in zf.infolist() if not i.is_dir()]
