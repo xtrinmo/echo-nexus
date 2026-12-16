@@ -191,7 +191,33 @@ A successful compile alone is not proof of runtime correctness or performance.
 - Keep dependency versions centralized and avoid unnecessary libraries.
 - Upgrade one logical dependency group at a time with tests and release notes.
 
-## 10. Decision summary
+
+
+## 10. Current repository evidence and blockers
+
+The following facts were checked against the inspected `main` snapshot. They describe the repository as it exists, not the target state.
+
+- The tree contains 988 Kotlin files, 10 Rust files, 27 C/C++ source/header files, one Java file, three JavaScript files and four Python files. These are raw path counts, not weighted code or runtime measurements.
+- The Rust workspace has three members: `echo_dsp`, `echo_usbaudio` and `echo_metadata`. Matching Kotlin JNI bridge/loader code exists for the DSP, USB audio and metadata libraries.
+- The Android app uses Kotlin, Jetpack Compose and Media3. The current app should not be rewritten to a new UI stack as part of the Rust-core migration.
+- The USB-audio module also contains a substantial C++ JNI bridge, descriptor parser and USB stream engine. The fingerprinting area contains C++/CMake code. Their responsibilities and runtime callers must be mapped before deciding whether to retain or port them.
+- `rust/build_android.sh` currently selects a macOS NDK toolchain path (`darwin-x86_64`) and falls back to a macOS SDK directory. That makes the script unsuitable as-is for the repository's Ubuntu GitHub Actions runner.
+- The inspected `.github/workflows/android-build.yml` does not invoke `rust/build_android.sh`; it installs the NDK with a permissive `|| true` and marks the required unit-test step `continue-on-error: true`. A green workflow therefore does not currently prove that Rust native libraries were rebuilt or that those unit tests passed.
+- The Rust build script copies generated shared libraries into module `jniLibs` directories. CI must build them from source for each supported ABI and verify the resulting artifacts, rather than silently packaging stale checked-in binaries.
+
+### Immediate engineering queue
+
+1. Make Rust Android cross-compilation work on the Ubuntu CI runner using detected NDK paths and the correct host prebuilt toolchain; fail loudly when prerequisites are missing.
+2. Add a CI job that builds all supported Rust Android targets from a clean checkout and verifies each expected shared library and exported JNI symbol.
+3. Make required unit tests fail the workflow; remove `continue-on-error: true` from required test steps.
+4. Map every Kotlin JNI declaration to its native implementation and every native library to its Gradle packaging path.
+5. Compare Rust and C++ implementations of DSP/USB/metadata, record the actual production call path and choose one authoritative implementation per responsibility.
+6. Add native unit tests and JNI integration tests before moving production callers.
+7. Benchmark audio latency, underruns, CPU, memory and battery on physical Android devices before claiming the Rust path is faster or more reliable.
+
+These are the first practical gates. Do not start a large rewrite before they are closed.
+
+## 11. Decision summary
 
 **Target:** Rust core + Kotlin/Compose GUI + minimal native glue.
 
