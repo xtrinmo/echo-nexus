@@ -411,6 +411,12 @@ jobs:
           echo "|---|---|---:|---|"
         } > "$NOTES"
 
+        if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Echo Nexus — latest verified build" \
+            --notes "Preparing release notes from the successful APK audit." --latest
+        fi
+
         for apk in "${APK_FILES[@]}"; do
           base="$(basename "$apk")"
           key=""
@@ -455,12 +461,6 @@ jobs:
           echo "All four files are separate APK assets; no ZIP bundle is required."
         } >> "$NOTES"
 
-        if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --title "Echo Nexus — latest verified build" \
-            --notes-file "$NOTES" --latest
-        else
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --title "Echo Nexus — latest verified build" \
-            --notes-file "$NOTES" --latest
-        fi
+        gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+          --title "Echo Nexus — latest verified build" \
+          --notes-file "$NOTES" --latest
