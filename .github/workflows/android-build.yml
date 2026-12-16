@@ -166,7 +166,10 @@ jobs:
           -keyalg RSA \
           -validity 10000
         chmod +x gradlew
-        ./gradlew \
+        # Compile release variants serially: parallel Kotlin compiler daemons
+        # exhausted the GitHub runner heap when four ABI variants compiled together.
+        ./gradlew --no-daemon --max-workers=1 \
+          -Pkotlin.compiler.execution.strategy=in-process \
           assembleArm64FossRelease \
           assembleArmeabiFossRelease \
           assembleX86_64FossRelease \
