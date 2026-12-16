@@ -284,6 +284,69 @@ jobs:
         name: Echo-Nexus-APKs
         path: app/build/outputs/apk/**/*.apk
 
+
+  runtime-smoke:
+    name: Install and launch universal APK on Android emulator
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+    - name: Download verified APKs
+      uses: actions/download-artifact@v7
+      with:
+        name: Echo-Nexus-APKs
+        path: dist
+
+    - name: Install and launch on Android 15 emulator
+      uses: reactivecircus/android-emulator-runner@v2
+      with:
+        api-level: 35
+        target: google_apis
+        arch: x86_64
+        profile: pixel_2
+        disable-animations: true
+        script: |
+          set -euo pipefail
+          mapfile -t APKS < <(find dist -type f -name '*universal*foss*release*.apk' -print)
+          if [ "${#APKS[@]}" -ne 1 ]; then
+            echo "Expected exactly one universal FOSS release APK; found ${#APKS[@]}"
+            find dist -type f -name '*.apk' -print
+            exit 1
+          fi
+
+          APK="${APKS[0]}"
+          echo "Installing: $APK"
+          adb install -r "$APK"
+          adb shell am force-stop echo.music.iad1tya
+          adb logcat -c
+          adb shell am start -W -n echo.music.iad1tya/.MainActivity
+          sleep 20
+
+          PID="$(adb shell pidof echo.music.iad1tya | tr -d '\r')"
+          if [ -z "$PID" ]; then
+            echo "FAIL: app process is not running after launch"
+            adb logcat -d -s AndroidRuntime:E
+            exit 1
+          fi
+
+          adb logcat -d -s AndroidRuntime:E > runtime-smoke-logcat.txt
+          if grep -q "FATAL EXCEPTION" runtime-smoke-logcat.txt; then
+            echo "FAIL: fatal Android runtime exception detected"
+            cat runtime-smoke-logcat.txt
+            exit 1
+          fi
+
+          echo "PASS: universal APK installed; MainActivity launched; process $PID remained alive for 20 seconds; no fatal AndroidRuntime exception."
+
+    - name: Preserve emulator runtime log
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: Echo-Nexus-Emulator-Smoke-Log
+        path: runtime-smoke-logcat.txt
+        if-no-files-found: ignore
+        retention-days: 14
+
   release:
     name: Publish Release
     needs: build
