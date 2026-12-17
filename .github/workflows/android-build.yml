@@ -45,21 +45,17 @@ jobs:
         echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
         test -f "$ANDROID_HOME/ndk/28.2.13676358/source.properties"
 
-    - name: Install Rust Android targets
-      run: |
-        rustup target add \
-          aarch64-linux-android \
-          armv7-linux-androideabi \
-          x86_64-linux-android \
-          i686-linux-android
+    - name: Install Rust Android target (arm64 only)
+      run: rustup target add aarch64-linux-android
 
-    - name: Build Rust JNI libraries for all Android ABIs
+    - name: Build Rust JNI libraries (arm64-v8a only)
+      env:
+        ANDROID_ABIS: arm64-v8a
       run: bash rust/build_android.sh
-
     - name: Archive verified Rust JNI libraries and SHA-256 manifest
       uses: actions/upload-artifact@v7
       with:
-        name: Rust-Android-JNI-12-ABI
+        name: Rust-Android-JNI-arm64
         path: |
           audio-dsp/src/main/jniLibs/**/*.so
           usbaudio/src/main/jniLibs/**/*.so
@@ -90,10 +86,11 @@ jobs:
     - name: Run Required Unit Tests
       run: |
         chmod +x gradlew
-        ./gradlew --continue --stacktrace --console=plain \
+        ./gradlew --continue --stacktrace --console=plain -PechoLite=true \
           :core:testDebugUnitTest \
           :lyrics:testDebugUnitTest \
-          :app:testUniversalGmsDebugUnitTest
+          :playback:testLiteDebugUnitTest \
+          :app:testArm64LiteDebugUnitTest
 
     - name: Summarize Unit Test Results
       if: always()
