@@ -16,8 +16,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -29,11 +34,7 @@ import okhttp3.Request
 internal const val ADDON_RESOLUTION_TIMEOUT_MS = 8_000L
 
 internal suspend fun <T> resolveAddonWithinTimeout(resolve: suspend () -> T?): T? =
-  withTimeoutOrNull(ADDON_RESOLUTION_TIMEOUT_MS) {
-    // Add-on adapters still contain synchronous OkHttp execute() calls. Run them on an
-    // interruptible IO thread so the overall deadline can cancel the network work as well.
-    runInterruptible(Dispatchers.IO) { runBlocking { resolve() } }
-  }
+  withTimeoutOrNull(ADDON_RESOLUTION_TIMEOUT_MS) { resolve() }
 
 @Serializable
 data class AddonEndpoint(
@@ -317,6 +318,27 @@ constructor(
 
   private fun cleanTitleForSearch(title: String): String = TrackMatcher.cleanTitleForSearch(title)
 
+  private suspend fun executeRequest(request: Request): Response =
+    suspendCancellableCoroutine { continuation ->
+      val call = httpClient.newCall(request)
+      continuation.invokeOnCancellation { call.cancel() }
+      call.enqueue(
+        object : Callback {
+          override fun onFailure(call: Call, e: IOException) {
+            if (continuation.isActive) continuation.resumeWithException(e)
+          }
+
+          override fun onResponse(call: Call, response: Response) {
+            if (continuation.isActive) {
+              continuation.resume(response) { _, value, _ -> value.close() }
+            } else {
+              response.close()
+            }
+          }
+        },
+      )
+    }
+
   /**
    * Resolves a playable add-on stream for the requested track.
    *
@@ -377,7 +399,9 @@ constructor(
             val searchUrl = "${searchBase.removeSuffix("/")}/search?q=${encodeQuery(query)}"
             val searchResponse =
               try {
-                httpClient.newCall(Request.Builder().url(searchUrl).build()).execute()
+                executeRequest(Request.Builder().url(searchUrl).build())
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
               } catch (e: Exception) {
                 if (isHostUnreachable(e)) {
                   android.util.Log.e(
@@ -448,7 +472,7 @@ constructor(
 
   private fun fetchStream(url: String): AddonStreamResponse? =
     try {
-      httpClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
+      executeRequest(Request.Builder().url(url).build()).use { response ->
         val body = response.body?.string()
         if (response.isSuccessful && !body.isNullOrEmpty()) {
           json.decodeFromString<AddonStreamResponse>(body)
@@ -460,6 +484,8 @@ constructor(
           null
         }
       }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
     } catch (e: Exception) {
       android.util.Log.e("ExtensionManager", "Add-on stream request failed", e)
       null
