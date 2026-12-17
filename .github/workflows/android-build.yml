@@ -306,7 +306,32 @@ jobs:
           echo "FAIL: expected only arm64-v8a, found [$abis]"
           exit 1
         fi
-        if unzip -Z1 "$apk" | grep -Eq 'lib/[^/]+/libonnxruntime\\.so$|assets/(beatthis|silero)/|assets/(beat_this_final0_q8|vocals_umxhq_int8)\\.onnx
+        if unzip -Z1 "$apk" | grep -Fq "lib/arm64-v8a/libonnxruntime.so"; then
+          echo "FAIL: Lite APK contains ONNX Runtime native library"
+          exit 1
+        fi
+        for forbidden in "assets/beatthis/" "assets/silero/" "assets/beat_this_final0_q8.onnx" "assets/vocals_umxhq_int8.onnx"; do
+          if unzip -Z1 "$apk" | grep -Fq "$forbidden"; then
+            echo "FAIL: Lite APK contains forbidden AI asset: $forbidden"
+            exit 1
+          fi
+        done
+        APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+        "$APKSIGNER" verify --verbose --print-certs "$apk"
+        AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
+        "$AAPT" dump badging "$apk" | grep -E "^package:|^sdkVersion:|^targetSdkVersion:"
+        echo "Lite APK size: $(stat -c %s "$apk") bytes"
+        echo "Lite APK SHA-256: $(sha256sum "$apk" | head -c 64)"
+        echo "Lite APK ABI: $abis"
+        echo "PASS: arm64-only Lite APK; ONNX runtime and AI model assets absent."
+
+    - name: Upload arm64 Lite APK
+      uses: actions/upload-artifact@v7
+      with:
+        name: Echo-Nexus-Arm64-Lite-APK
+        path: app/build/outputs/apk/arm64Lite/**/*.apk
+        if-no-files-found: error
+        retention-days: 14
 
   runtime-smoke:
     name: Install and launch arm64 Lite APK on Android emulator
@@ -317,10 +342,10 @@ jobs:
     - name: Checkout Repository
       uses: actions/checkout@v7
 
-    - name: Download verified APKs
+    - name: Download verified arm64 Lite APK
       uses: actions/download-artifact@v7
       with:
-        name: Echo-Nexus-APKs
+        name: Echo-Nexus-Arm64-Lite-APK
         path: dist
 
     - name: Enable KVM group permissions
