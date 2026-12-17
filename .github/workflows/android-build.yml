@@ -326,7 +326,7 @@ jobs:
 
 
   runtime-smoke:
-    name: Install and launch universal APK on Android emulator
+    name: Install and launch arm64 Lite APK on Android emulator
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 25
