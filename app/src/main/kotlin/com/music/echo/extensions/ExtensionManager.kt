@@ -472,7 +472,7 @@ constructor(
       null
     }
 
-  private fun fetchStream(url: String): AddonStreamResponse? =
+  private suspend fun fetchStream(url: String): AddonStreamResponse? =
     try {
       executeRequest(Request.Builder().url(url).build()).use { response ->
         val body = response.body?.string()
