@@ -77,6 +77,7 @@ android {
     // add nightly build label support
     val isNightly = project.hasProperty("nightly") && project.property("nightly") == "true"
     buildConfigField("Boolean", "IS_NIGHTLY", isNightly.toString())
+    buildConfigField("Boolean", "LITE_BUILD", "false")
 
     val discordApplicationId = "1518210534070292541"
     val discordApplicationIdLong = 1518210534070292541L
@@ -101,6 +102,13 @@ android {
     create("gms") {
       dimension = "variant"
       buildConfigField("Boolean", "CAST_AVAILABLE", "true")
+    }
+
+    // Minimal arm64 build: no ONNX runtime/models; Automix keeps classical DSP analysis.
+    create("lite") {
+      dimension = "variant"
+      buildConfigField("Boolean", "CAST_AVAILABLE", "false")
+      buildConfigField("Boolean", "LITE_BUILD", "true")
     }
 
     create("universal") {
