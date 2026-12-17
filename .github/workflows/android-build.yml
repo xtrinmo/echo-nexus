@@ -287,7 +287,7 @@ jobs:
     - name: Build arm64 Lite APK
       run: |
         chmod +x gradlew
-        ./gradlew --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process assembleArm64LiteRelease
+        ./gradlew --no-daemon --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process assembleArm64LiteRelease -PechoLite=true
 
     - name: Verify arm64 Lite APK
       shell: bash
