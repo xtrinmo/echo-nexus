@@ -51,9 +51,11 @@ dependencies {
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
-  // Beat This! (beat and downbeat tracking network) runs on ONNX Runtime: the app already ships it.
-  // Compile model adapters without forcing ONNX Runtime into Lite app variants.
-  compileOnly("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+  // Full FOSS/GMS variants ship ONNX Runtime; Lite compiles optional adapters but does not
+  // package the runtime. MusicService skips the neural models in Lite.
+  "fossImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+  "gmsImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+  "liteCompileOnly"("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
   // On the PC (unit tests, the mix bench) the desktop build of the same API.
   testImplementation("com.microsoft.onnxruntime:onnxruntime:1.28.0")
 }
