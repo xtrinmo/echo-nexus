@@ -2384,12 +2384,12 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         .setLoadControl(
           DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-              360_000, // min buffer: 6 minutes (will fetch heavily ahead)
-              360_000, // max buffer: 6 minutes
-              150, // bufferForPlaybackMs: 150ms for near-instant zero-latency startup
-              500, // bufferForPlaybackAfterRebufferMs: 500ms
+              30_000, // balanced minimum for budget phones and variable mobile networks
+              90_000, // cap buffered audio to avoid multi-minute memory/network pressure
+              250, // bufferForPlaybackMs
+              1_000, // bufferForPlaybackAfterRebufferMs
             )
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build(),
         )
         .setHandleAudioBecomingNoisy(true)
