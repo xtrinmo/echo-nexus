@@ -166,3 +166,12 @@ GitHub Actions → Android CI run → **Artifacts** section → download **Echo-
 - Fixed duplicate `runtime-smoke` / `release` job definitions and removed a stray shell fragment from `.github/workflows/android-build.yml`; there is now one build job, one ARM64 smoke job, and one guarded release job.
 - The release job downloads `Echo-Nexus-Arm64-Lite-APK`, matching the build artifact name.
 - Current head has no PR Actions run visible through the connector. Manual dispatch steps remain at the top of Issue #17. APK delivery is still blocked on that run/artifact.
+
+## 2026-12-18 — automated CI run and Gradle asset correction
+
+- Push/PR trigger is active for `fix/arm64-lite-playback`; no manual workflow_dispatch is required. Current workflow also restricts release publication to main.
+- Actions run [#50181450889](https://github.com/xtrinmo/echo-nexus/actions/runs/50181450889) started automatically and failed at app Gradle script compilation: `sourceSets.getByName("main").assets.exclude("**/*.onnx")` is not a valid Android asset source-set API call.
+- Removed that invalid app-module exclude. The app module has no ONNX model files in its main assets; playback module already assigns an empty assets source set to the `lite` flavor. The ONNX Runtime dependency remains conditional in the app and compile-only in playback.
+- Added the requested direct Release asset workflow: tag `v1.4.12-lite.1`, title `Echo Nexus Lite arm64 test build`, filename `Echo-Nexus-Lite-arm64-v8a.apk`, prerelease status, size/hash/version/package/ABI/commit/Actions/signing/install-warning/Lite-feature/phone-test notes. Release requires both build and emulator smoke jobs.
+- Latest workflow change commit: `524a339c8de850a9808b62cbb3c2f544169093c5`.
+- New automatic Actions run [#50182065087](https://github.com/xtrinmo/echo-nexus/actions/runs/50182065087) is queued for PR #24. No APK, passing CI, emulator smoke, merge, or Release is verified yet.
