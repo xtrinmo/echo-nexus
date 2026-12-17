@@ -4731,6 +4731,13 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
   override fun onPlayerError(error: PlaybackException) {
     super.onPlayerError(error)
+    PlaybackTraceLogger.record(
+      this@MusicService,
+      event = "playback",
+      source = "player",
+      result = "error",
+      errorCode = error.errorCode,
+    )
 
     if (!playerInitialized.value) {
       Timber.tag(TAG).e(error, "Player error occurred but player not initialized")
