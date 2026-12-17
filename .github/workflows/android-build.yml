@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "fix/arm64-lite-playback" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -280,7 +280,7 @@ jobs:
   release:
     name: Publish Release
     needs: build
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
