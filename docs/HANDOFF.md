@@ -177,3 +177,10 @@ GitHub Actions → Android CI run → **Artifacts** section → download **Echo-
 - CI trigger adjustment commit `084c55a0905a4313348922a2d4bd55ba6d50581c`: Android CI now includes `fix/arm64-lite-playback` in push branches; release publication is restricted to `main` so feature-branch validation cannot publish.
 - Validation as of this note: no Actions run, APK artifact, size, SHA-256, emulator pass, or physical playback pass is verified. The GitHub integration returned no run/status for the push-trigger commit. If no run appears, owner can manually trigger Actions → Android CI → Run workflow → branch `fix/arm64-lite-playback`; no signing secrets are needed for debug-signed CI APK.
 - Production Release remains blocked without production signing secrets; never expose or change secret values. Do not call a debug-signed artifact a stable production Release. Physical playback on TECNO Spark 10C remains unverified.
+
+### CI compile-failure correction — 2026-12-18
+
+- A previous run on the superseded branch `fix/spotify-origin-cookie-isolation` at head `d9e77628a7877f5d8e3e439c4afb9fb73dc010a1` stopped before APK packaging: the build job failed during Gradle Kotlin DSL script compilation in the app build script. No APK artifact was produced; emulator and release jobs were skipped.
+- On the consolidated delivery branch, moved the Android `plugins {}` block directly after imports in `app/build.gradle.kts`, before `echoLite` and local-properties initialization. This restores Gradle's required plugins-block ordering. Existing dependency, signing and secret configuration was not changed.
+- Fix commit: `c482b36c0e7221123a8ac430945c9b5bb2284a6c`.
+- Current status remains unverified until Android CI is manually dispatched or a run is otherwise observed. No APK, hash, size, emulator or physical playback pass is claimed.
