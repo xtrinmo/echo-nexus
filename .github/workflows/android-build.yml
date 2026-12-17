@@ -395,18 +395,6 @@ jobs:
         gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
           --title "Echo Nexus — latest verified build" \
           --notes-file "$NOTES" --latest
-; then
-          echo "FAIL: Lite APK contains ONNX runtime or AI model assets"
-          exit 1
-        fi
-        APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
-        "$APKSIGNER" verify --verbose --print-certs "$apk"
-        AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
-        "$AAPT" dump badging "$apk" | grep -E "^package:|^sdkVersion:|^targetSdkVersion:"
-        echo "Lite APK size: $(stat -c '%s' "$apk") bytes"
-        echo "Lite APK SHA-256: $(sha256sum "$apk" | awk '{print $1}')"
-        echo "Lite APK ABI: $abis"
-        echo "PASS: arm64-only Lite APK; ONNX runtime and AI model assets absent."
 
     - name: Upload arm64 Lite APK
       uses: actions/upload-artifact@v7
