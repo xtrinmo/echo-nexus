@@ -228,6 +228,11 @@ jobs:
             exit 1
           fi
           echo "- ABI directories: $actual_abis"
+          if unzip -Z1 "$apk" | grep -Eiq '(^assets/.*\\.onnx$|^lib/arm64-v8a/libonnxruntime\\.so$)'; then
+            echo "FAIL: Lite APK contains ONNX model assets or ONNX Runtime native library"
+            exit 1
+          fi
+          echo "- Lite check: no ONNX model assets or ONNX Runtime native library"
           for abi in "${expected_abis[@]}"; do
             for lib in libecho_dsp.so libusbaudio_driver.so libecho_metadata.so; do
               if ! grep -Eq "[[:space:]]lib/$abi/$lib$" "$listing"; then
