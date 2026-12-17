@@ -140,14 +140,27 @@ build_abi() {
   done
 }
 
-build_abi "aarch64-linux-android" "arm64-v8a" "aarch64-linux-android"
-build_abi "armv7-linux-androideabi" "armeabi-v7a" "armv7a-linux-androideabi"
-build_abi "x86_64-linux-android" "x86_64" "x86_64-linux-android"
-build_abi "i686-linux-android" "x86" "i686-linux-android"
+# Default to all supported ABIs for local/full builds. CI Lite sets ANDROID_ABIS=arm64-v8a.
+IFS=',' read -r -a selected_abis <<< "${ANDROID_ABIS:-arm64-v8a,armeabi-v7a,x86_64,x86}"
+manifest_dir="$ROOT_DIR/build/reports/rust-android-native"
+mkdir -p "$manifest_dir"
+manifest="$manifest_dir/manifest.txt"
+: > "$manifest"
 
-manifest="$ROOT_DIR/build/reports/rust-android-native/manifest.txt"
+for android_abi in "${selected_abis[@]}"; do
+  case "$android_abi" in
+    arm64-v8a) build_abi "aarch64-linux-android" "arm64-v8a" "aarch64-linux-android" ;;
+    armeabi-v7a) build_abi "armv7-linux-androideabi" "armeabi-v7a" "armv7a-linux-androideabi" ;;
+    x86_64) build_abi "x86_64-linux-android" "x86_64" "x86_64-linux-android" ;;
+    x86) build_abi "i686-linux-android" "x86" "i686-linux-android" ;;
+    *) fail "Unsupported Android ABI in ANDROID_ABIS: $android_abi" ;;
+  esac
+done
+
 [[ -s "$manifest" ]] || fail "Rust Android artifact manifest is missing or empty."
 manifest_count="$(wc -l < "$manifest" | tr -d ' ')"
-[[ "$manifest_count" == "12" ]] || fail "Expected 12 verified JNI libraries, found $manifest_count."
-echo "=== Verified exactly 12 Rust Android JNI libraries across four ABIs ==="
+expected_count="$(( ${#selected_abis[@]} * 3 ))"
+[[ "$manifest_count" == "$expected_count" ]] ||
+  fail "Expected $expected_count verified JNI libraries, found $manifest_count."
+echo "=== Verified $manifest_count Rust Android JNI libraries across ${#selected_abis[@]} ABI(s) ==="
 cat "$manifest"
