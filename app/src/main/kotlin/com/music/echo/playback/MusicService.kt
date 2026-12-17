@@ -344,6 +344,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   }
 
   private var automixEnabled = false
+  @Volatile private var automixModelLoadStarted = false
   /** Opt-in: in radio queues, move the best-mixing of the next songs up to play next. */
   @Volatile private var automixPickBestNext = false
   /** The song whose next one was already chosen, so the choice is made once per song. */
@@ -1849,61 +1850,6 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       .distinctUntilChanged()
       .collect(scope) { YTPlayerUtils.forceOpusEnabled = it }
 
-    // Beat This! finds the beats and bars for the mix: loaded once, off the main thread.
-    if (BeatAnalyzer.tracker == null) {
-      scope.launch(Dispatchers.IO) {
-        // A native crash inside the model cannot be caught: it ends the process. Each track call is
-        // marked with a timestamp, and only a death right after one of them is taken for the
-        // model's own: the system (or the user) killing the app later looks exactly the same, and
-        // that is what used to turn Beat This! off for good. Three deaths inside the model do.
-        val guard = getSharedPreferences("automix_tracker", MODE_PRIVATE)
-        val since = guard.getLong("runningSince", 0L)
-        var crashes = guard.getInt("crashes", 0)
-        if (since != 0L) {
-          val lasted = System.currentTimeMillis() - since
-          if (lasted in 0..TRACKER_CRASH_WINDOW_MS) crashes++
-          guard.edit().putLong("runningSince", 0L).putInt("crashes", crashes).commit()
-        }
-        if (crashes >= MAX_TRACKER_CRASHES) {
-          automixLog("beat tracker: Beat This! off ($crashes deaths inside the model), onset statistics instead")
-          return@launch
-        }
-        try {
-          val model =
-            echo.music.iad1tya.playback.audio.BeatThisTracker(
-              assets.open("beatthis/mel_spectrogram.onnx").use { it.readBytes() },
-              assets.open("beatthis/beat_this_small.onnx").use { it.readBytes() },
-            )
-          BeatAnalyzer.tracker =
-            echo.music.iad1tya.playback.audio.BeatTracker { pcm ->
-              guard.edit().putLong("runningSince", System.currentTimeMillis()).commit()
-              try {
-                model.track(pcm)
-              } catch (e: Throwable) {
-                // A window the model refuses (a bad tensor shape, an out of memory) must not fail
-                // the whole analysis: the onset statistics of that song still stand.
-                automixLog("beat tracker: Beat This! failed on a window (${e.javaClass.simpleName}: ${e.message})")
-                null
-              } finally {
-                // It survived this window: whatever it was, the model is not what kills the app.
-                guard.edit().putLong("runningSince", 0L).putInt("crashes", 0).apply()
-              }
-            }
-          automixLog("beat tracker: Beat This! loaded")
-          runCatching {
-              BeatAnalyzer.vocals =
-                echo.music.iad1tya.playback.audio.SileroVocalDetector(
-                  assets.open("silero/silero_vad.onnx").use { it.readBytes() }
-                )
-              automixLog("voice detector: Silero VAD loaded")
-            }
-            .onFailure { automixLog("voice detector: Silero VAD not loaded (${it.message})") }
-        } catch (e: Throwable) {
-          automixLog("beat tracker: Beat This! not loaded (${e.message}), onset statistics instead")
-        }
-      }
-    }
-
     // The mix follows the queue it was started with (see startMixSession).
     activeQueue.collect(scope) { queue ->
       mixStartPending?.let { pick ->
@@ -2427,22 +2373,6 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     val stereoWidener = StereoWidenerAudioProcessor()
     val spatialReverb = SpatialReverbAudioProcessor()
 
-    runBlocking {
-      val skipSilence = dataStore.get(SkipSilenceKey, false)
-      val instantSkip = dataStore.get(SkipSilenceInstantKey, false)
-      silenceProcessor.instantModeEnabled = skipSilence && instantSkip
-      stereoWidener.width = if (dataStore.get(SpatialAudioKey, false)) SPATIAL_AUDIO_WIDTH else 1f
-      val preset =
-        runCatching { ReverbPreset.valueOf(dataStore.get(DspReverbPresetKey, ReverbPreset.OFF.name)) }
-          .getOrDefault(ReverbPreset.OFF)
-      val roomSize = dataStore.get(DspReverbRoomSizeKey, preset.defaultRoomSize)
-      val wet = dataStore.get(DspReverbWetKey, preset.defaultWet)
-      val spatial8d = dataStore.get(DspSpatial8dEnabledKey, false)
-      val speed8d = dataStore.get(DspSpatial8dSpeedKey, 0.14f)
-      val depth8d = dataStore.get(DspSpatial8dDepthKey, 0.75f)
-      dspController.setReverb(preset, roomSize, wet)
-      dspController.setSpatial8d(spatial8d, speed8d, depth8d)
-    }
     dspController.addSpatialReverb(spatialReverb)
 
     val player =
@@ -2484,14 +2414,37 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     playerEqProcessors[player] = eqProcessor
 
     player.apply {
-      runBlocking {
-        val offload = dataStore.get(AudioOffload, false)
-        val crossfade = dataStore.get(CrossfadeEnabledKey, false)
-        setOffloadEnabled(if (crossfade) false else offload)
-        skipSilenceEnabled = dataStore.get(SkipSilenceKey, false)
-      }
       addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
       addAnalyticsListener(diagAnalytics)
+    }
+
+    scope.launch(Dispatchers.IO) {
+      val prefs = dataStore.data.first()
+      val skipSilence = prefs[SkipSilenceKey] ?: false
+      val instantSkip = prefs[SkipSilenceInstantKey] ?: false
+      val spatial = prefs[SpatialAudioKey] ?: false
+      val preset =
+        runCatching {
+          ReverbPreset.valueOf(prefs[DspReverbPresetKey] ?: ReverbPreset.OFF.name)
+        }.getOrDefault(ReverbPreset.OFF)
+      val roomSize = prefs[DspReverbRoomSizeKey] ?: preset.defaultRoomSize
+      val wet = prefs[DspReverbWetKey] ?: preset.defaultWet
+      val spatial8d = prefs[DspSpatial8dEnabledKey] ?: false
+      val speed8d = prefs[DspSpatial8dSpeedKey] ?: 0.14f
+      val depth8d = prefs[DspSpatial8dDepthKey] ?: 0.75f
+      val offload = prefs[AudioOffload] ?: false
+      val crossfade = prefs[CrossfadeEnabledKey] ?: false
+
+      withContext(Dispatchers.Main.immediate) {
+        runCatching {
+          silenceProcessor.instantModeEnabled = skipSilence && instantSkip
+          stereoWidener.width = if (spatial) SPATIAL_AUDIO_WIDTH else 1f
+          dspController.setReverb(preset, roomSize, wet)
+          dspController.setSpatial8d(spatial8d, speed8d, depth8d)
+          player.setOffloadEnabled(if (crossfade) false else offload)
+          player.skipSilenceEnabled = skipSilence
+        }
+      }
     }
     return player
   }
@@ -5357,9 +5310,9 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     }
   }
 
-  private fun currentPresenceSong(): Song? {
-    val mediaId = player.currentMediaItem?.mediaId ?: return null
-    return runBlocking(Dispatchers.IO) { database.song(mediaId).firstOrNull() }
+  private suspend fun currentPresenceSong(mediaId: String?): Song? {
+    if (mediaId.isNullOrBlank()) return null
+    return database.song(mediaId).firstOrNull()
   }
 
   private fun ensurePresenceManager() {
@@ -5403,7 +5356,12 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         DiscordPresenceManager.start(
           context = this@MusicService,
           token = key,
-          songProvider = { currentPresenceSong() },
+          songProvider = {
+            val mediaId = withContext(Dispatchers.Main.immediate) {
+              player.currentMediaItem?.mediaId
+            }
+            currentPresenceSong(mediaId)
+          },
           positionProvider = { player.currentPosition },
           isPausedProvider = { !player.isPlaying },
         )
@@ -6622,9 +6580,67 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     return AutomixPair(currentId, nextId)
   }
 
+  /** Load optional neural models only after the user actually starts Automix. */
+  private fun ensureAutomixModelsLoaded() {
+    if (BeatAnalyzer.tracker != null || automixModelLoadStarted) return
+    automixModelLoadStarted = true
+    scope.launch(Dispatchers.IO) {
+        // A native crash inside the model cannot be caught: it ends the process. Each track call is
+        // marked with a timestamp, and only a death right after one of them is taken for the
+        // model's own: the system (or the user) killing the app later looks exactly the same, and
+        // that is what used to turn Beat This! off for good. Three deaths inside the model do.
+        val guard = getSharedPreferences("automix_tracker", MODE_PRIVATE)
+        val since = guard.getLong("runningSince", 0L)
+        var crashes = guard.getInt("crashes", 0)
+        if (since != 0L) {
+          val lasted = System.currentTimeMillis() - since
+          if (lasted in 0..TRACKER_CRASH_WINDOW_MS) crashes++
+          guard.edit().putLong("runningSince", 0L).putInt("crashes", crashes).commit()
+        }
+        if (crashes >= MAX_TRACKER_CRASHES) {
+          automixLog("beat tracker: Beat This! off ($crashes deaths inside the model), onset statistics instead")
+          return@launch
+        }
+        try {
+          val model =
+            echo.music.iad1tya.playback.audio.BeatThisTracker(
+              assets.open("beatthis/mel_spectrogram.onnx").use { it.readBytes() },
+              assets.open("beatthis/beat_this_small.onnx").use { it.readBytes() },
+            )
+          BeatAnalyzer.tracker =
+            echo.music.iad1tya.playback.audio.BeatTracker { pcm ->
+              guard.edit().putLong("runningSince", System.currentTimeMillis()).commit()
+              try {
+                model.track(pcm)
+              } catch (e: Throwable) {
+                // A window the model refuses (a bad tensor shape, an out of memory) must not fail
+                // the whole analysis: the onset statistics of that song still stand.
+                automixLog("beat tracker: Beat This! failed on a window (${e.javaClass.simpleName}: ${e.message})")
+                null
+              } finally {
+                // It survived this window: whatever it was, the model is not what kills the app.
+                guard.edit().putLong("runningSince", 0L).putInt("crashes", 0).apply()
+              }
+            }
+          automixLog("beat tracker: Beat This! loaded")
+          runCatching {
+              BeatAnalyzer.vocals =
+                echo.music.iad1tya.playback.audio.SileroVocalDetector(
+                  assets.open("silero/silero_vad.onnx").use { it.readBytes() }
+                )
+              automixLog("voice detector: Silero VAD loaded")
+            }
+            .onFailure { automixLog("voice detector: Silero VAD not loaded (${it.message})") }
+        } catch (e: Throwable) {
+          automixLog("beat tracker: Beat This! not loaded (${e.message}), onset statistics instead")
+        }
+    }
+  }
+
   private fun prepareAutomixForCurrentPair() {
     if (!automixEnabled || isCrossfading.value) return
     val pair = currentAutomixPair() ?: return
+    ensureAutomixModelsLoaded()
     maybeAnalyzeBeat(pair.currentId, BeatAnalysisPriority.IMMEDIATE)
     if (pair.nextId != pair.currentId) {
       maybeAnalyzeBeat(pair.nextId, BeatAnalysisPriority.IMMEDIATE)
