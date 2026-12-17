@@ -1,4 +1,6 @@
 import java.util.Properties
+
+val echoLite = project.findProperty("echoLite")?.toString()?.toBoolean() == true
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 val localProperties = Properties()
@@ -213,6 +215,11 @@ android {
 
   androidResources { generateLocaleConfig = true }
 
+  if (echoLite) {
+    // Lite builds retain classical DSP and omit every ONNX model asset.
+    sourceSets.getByName("main").assets.exclude("**/*.onnx")
+  }
+
   packaging {
     jniLibs {
       useLegacyPackaging = true
@@ -369,7 +376,7 @@ dependencies {
   implementation(libs.androidx.core.splashscreen)
   implementation(libs.ffmpeg.kit.audio)
   implementation("io.github.dokar3:quickjs-kt-android:1.0.14")
-  implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+  if (!echoLite) implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
