@@ -426,3 +426,94 @@ Theoretical/platform risks requiring tests:
 - Unverified: actual runtime promotion timing, all merged WorkManager receivers, inherited Media3 DownloadService timeout handling, OEM behavior and Android 12/15 exceptions on real devices.
 - Next: Section C diagnostics/logging and one-session phone reproduction preparation. No service lifecycle code changes made.
 - Issue #17 remains permanently open. PR #18 handoff branch remains unmerged; PR #21 duplicate remains open and still has a Closes #17 conflict.
+
+
+## 2026-12-17 — Section C: playback failure diagnostics and reproduction preparation (read-only)
+
+### C.1 Existing error and diagnostic surfaces
+
+**Media3 / service**
+- MusicService AnalyticsListener records audio underrun, audio sink error, codec error, AudioTrack create/release, player errorCodeName/cause, playWhenReady and playback suppression reason into MixDiagLog (MusicService 473–503).
+- MusicService.onPlayerError() logs mediaId/errorCode/message, calls reportException(), and applies recovery branches: add-on-to-YouTube fallback, broken-download-to-stream fallback, 429/503 pacing, retry limit, aggressive cache/decryption cache clear, audio renderer recovery, HTTP 416 recovery, cache/stream corruption, page reload, HTTP 403 URL refresh, network wait, generic IO retry, auto-skip/stop (MusicService 4779–4920).
+- PlaybackError UI recognizes HTTP 429/5xx, 403, network errors and age restriction; it shows Media3 error code and Retry (PlaybackError.kt 31–150). 416/cache/decoder details are not consistently presented as distinct user-facing categories.
+- PlayerConnection.onPlayerErrorChanged() adds only a generic “Player Error” plus PlaybackException.message to PlaybackLogManager (PlayerConnection 663–667). PlaybackLogManager retains 500 entries in memory and resets on process death (PlaybackLogManager.kt 1–50).
+- MixDiagLog is the stronger persistent diagnostic surface: app-private filesDir/mixlog/mix.log plus one rotated mix.1.log, each capped at 2 MiB; queued background writer, flush every 2 seconds, queue capped at 5,000. It captures underruns, sink/codec/track events, route, power, car mode, focus and player error summaries (MixDiagLog.kt 1–109; MusicService 481–503, 1227–1243, 2514).
+- MixLogExport.share() can share that mix log through FileProvider (MixLogExport.kt 1–39), but repository search did not find a UI callsite. PlaybackLogsDialog can copy the in-memory PlaybackLogManager list to clipboard, but repository search did not find a UI callsite; it does not create a file (PlaybackLogsDialog.kt 39–100). Thus an accessible phone-only playback-log export is **not confirmed**.
+- CrashHandler captures uncaught fatal exceptions, writes manufacturer/device/Android/app version/stack trace, then opens CrashActivity with Share and Copy (CrashHandler.kt 13–129; CrashActivity.kt 48–116). It deliberately suppresses background network exceptions and ForegroundServiceStartNotAllowedException, so ordinary playback/network failures do not create a crash report. On normal fatal path it kills the process without delegating to the previously installed uncaught handler; Firebase Crashlytics capture must not be assumed.
+- App plants Timber.DebugTree only in DEBUG (App.kt 108–112). The Crashlytics Gradle plugin is conditionally applied only if app/google-services.json exists (app/build.gradle.kts 24–31). The FOSS CI build has no confirmed remote crash reporting; the installed APK's flavor/config is still unknown. CrashUtils.reportException() calls Timber and an optional exceptionReporter callback; no registration of exceptionReporter was found in the inspected default source (CrashUtils.kt 1–8).
+- InnerTubeXResolver forwards InnerTubeX log event tags/messages/details to Timber without redacting event.details (InnerTubeXResolver.kt 177–188). PoTokenGenerator logs videoId/sessionId and the first 20 characters of streaming/video PoTokens (PoTokenGenerator.kt 46–100, 155–161). MusicService logs the full 403 DataSpec URI (MusicService.kt 4879–4884) and full add-on stream URL (5673–5700). ExtensionManager logs add-on base URL/search query and response errors (ExtensionManager.kt 362–430). These are sensitive logging surfaces; do not ask the owner to share raw logcat or unredacted logs.
+
+### C.2 Current ability to distinguish failure classes
+
+| Failure class | Existing signal | Current limitation |
+|---|---|---|
+| InnerTubeX extraction / player response | InnerTubeX logger events; PoTokenGenerator/WebView logs; MusicService resolver exception bubbles to PlaybackException | No stable per-attempt trace ID or structured extraction start/end timing; logger details are not redacted. |
+| CDN HTTP 403 / expired signed URL | MusicService walks cause chain for InvalidResponseCodeException and calls InnerTubeXResolver.onRefused(); PlaybackError recognizes 403 | MusicService currently logs the complete signed URL; MixDiagLog does not provide a sanitized status/host-only record. |
+| HTTP 416 / range | isRangeNotSatisfiableError() strict recovery path | No structured request-range/cache-key trace to show whether range mismatch came from cache or server. |
+| HTTP 429 / 503 pacing | isRateLimitedError()/handleRateLimitedError(); add-on pacing cooldown; UI says server busy | No consistent per-attempt status/Retry-After timing record across resolver and data source. |
+| Cache / downloaded file | isFullyDownloaded checks cached spans; corrupted download may fall back to stream; cache clear and URL invalidation paths | No single trace showing source selected, cache hit/miss, byte range and cache fallback sequence. |
+| Decoder / AudioTrack | AnalyticsListener codec/sink/underrun; MediaCodec.CodecException errorCode/transient/recoverable/diagnosticInfo | Existing log is split across Timber and MixDiagLog; no unified attempt timeline or first-audio timestamp. |
+| Add-on routing | ExtensionManager HTTP logs and MusicService fallback to YouTube | Logs include full endpoint/query and stream URL; no end-to-end timing or sanitized source-selection trace. |
+
+### C.3 Upstream Issue #1117 — Spotify connection correlation
+
+Upstream issue [EchoMusicApp/Echo-Music #1117](https://github.com/EchoMusicApp/Echo-Music/issues/1117) is open and reports exactly: Spotify connected → online tracks stuck at 0:00; downloaded tracks still play; disconnect/logout → online playback works. It has only the automated acknowledgement; no maintainer diagnosis is present.
+
+**Strongest code-level correlation found: shared WebView authentication storage.**
+- Spotify login starts with CookieManager.removeAllCookies() (SpotifyLoginWebView.kt 35–63).
+- Explicit Spotify logout calls clearWebAuthSession() from SpotifyImportRepository.logout() (SpotifyImportRepository.kt 136–150).
+- clearWebAuthSession() deletes all WebStorage data, WebViewDatabase credentials, session cookies and all cookies globally; it is not scoped to Spotify origins (WebAuthSessionCleaner.kt 18–31).
+- PoTokenWebView creates a WebView and loads local BotGuard HTML with base URL https://www.youtube.com (PoTokenWebView.kt 35–105). Android WebView's CookieManager/WebStorage are shared across WebViews in the app process, so Spotify login/logout cleanup can also reset YouTube-origin WebView state used by the PoToken path.
+- This is a real cross-origin side effect and a strong hypothesis consistent with the issue's online-only symptom. It is not yet proven that this state reset is the exact cause of the 0:00 failure. SpotifySessionManager.clearSession() also calls the same global clear on a Spotify 401 (SpotifySessionManager.kt 80–91, 122).
+- SpotifyPlaybackResolver is used by SpotifyQueue to map Spotify playlist tracks to YouTube search results (SpotifyQueue.kt 22–60; SpotifyPlaybackResolver.kt 25–120). It is not the normal YouTube search/home playback resolver and MusicService's standard stream path does not consume Spotify access tokens.
+- **Candidate fix, not implemented:** replace global Spotify WebView cleanup with Spotify-origin-scoped cookie removal and do not call WebStorage.deleteAllData() on logout; avoid removeAllCookies() at Spotify login start. Consider a dedicated WebView process/profile if reliable per-origin deletion cannot be guaranteed. Add instrumentation test proving YouTube-origin cookies/storage survive Spotify login/logout while Spotify credentials are removed. Do not change this until approved.
+
+### C.4 Add-on routing — can it block ordinary online playback?
+
+- ExtensionManager.getAddons() defaults the stored list to [] (ExtensionManager.kt 140–150), so a fresh install has no add-ons and no add-on lookup.
+- AddonEndpoint.enabled defaults true when a user adds an endpoint (ExtensionManager.kt 25–34). PreferExtensionAudioKey defaults true in MusicService (5465–5475); PreferredAudioAddonIdKey defaults empty, meaning Automatic/all enabled providers. JioSaavn and Monochrome extra sources default false (MusicService 5465–5484).
+- If any add-on is enabled, normal non-downloaded songs can enter the add-on-first path before YouTube fallback (MusicService 5435–5500, 5640–5705). Fully downloaded songs are resolved from cache/local path before this online resolver branch, so downloaded playback bypasses the add-on lookup.
+- Add-on OkHttp client has connectTimeout 8 s, readTimeout 10 s, callTimeout 15 s per request (ExtensionManager.kt 76–82). It tries the configured base plus up to three source-prefix alternatives (BASE_ALTERNATIVES "", "/c", "/a") and up to four search query variants (TrackMatcher.kt 99–120; ExtensionManager.kt 343–363). It breaks a candidate loop for DNS/refused/connect-timeout errors, but reachable hosts with read timeouts/TLS/protocol errors can continue to other candidates/prefixes. There is no overall resolver timeout. In the pathological slow-host case, one add-on could hold stream resolution for up to roughly 4 bases × 4 query variants × 15 s = 240 s, plus stream fetch; this is an upper-bound scenario, not measured normal behavior.
+- MusicService runs this inside the blocking ResolvingDataSource resolver path with runBlocking(Dispatchers.IO) (MusicService.kt 5408–5445, 5520–5705). A slow enabled add-on can therefore leave the player at 0:00 while downloaded tracks still work. This is a plausible independent cause if the owner has add-ons installed; it is not the default fresh-install state.
+- **Conclusion:** Spotify account token use is not directly part of normal MusicService resolution. The global WebView cleanup is the stronger Spotify-specific code link. Add-on routing is a separate potential blocker only if one or more endpoints are configured/enabled.
+
+### C.5 Minimal redacted debug patch proposal — not implemented
+
+Proposed branch: diagnostics/redacted-playback-trace  
+Proposed PR title: Add redacted playback trace and shareable diagnostics
+
+Scope (logging only; no playback behavior changes):
+1. Generate one short trace ID per user playback attempt; carry it through resolver, data source, Media3 player error and MixDiagLog.
+2. Emit structured events: tap/start, source selection (online/download/local/add-on), cache hit/miss, add-on attempt/fallback, InnerTubeX extract start/end, PoToken success/timeout/fallback, resolved stream metadata, data-source open/first byte/HTTP status, player BUFFERING/READY/ENDED, first audio position advancing, audio underrun, decoder/sink error, final recovery/skip.
+3. Record only safe fields: trace ID, source enum, hashed mediaId/add-on ID, elapsed milliseconds, HTTP status, MIME type, bitrate, byte counts/range lengths, expiry delta, error class/code and sanitized cause class.
+4. Redaction rules: never log cookies, Authorization, visitorData, SAPISID, sp_dc/sp_key, Spotify tokens, PoTokens, full session IDs, full signed URLs, URL query/fragment, response bodies or raw request headers. For URLs keep scheme + host + a path category only; hash media IDs with a per-install random salt. Do not log song title/artist.
+5. Remove current full-URL and token-prefix logging from MusicService, InnerTubeXResolver/PoTokenGenerator and add-on diagnostics as part of the logging-only patch.
+6. Add a real Settings > Diagnostics > Share playback log action using FileProvider. Export a bounded text file (last 5–10 minutes, capped size) with the trace and existing MixDiagLog. Do not rely on the currently unreferenced PlaybackLogsDialog/MixLogExport helpers.
+7. Tests: URL/query/header/token redaction unit tests; simulated extraction exception, HTTP 403/416/429/503, read timeout, cache hit/miss, corrupt download, add-on timeout/fallback, decoder error and audio underrun. CI API30/33/35 smoke. Verify no raw token/URL in exported fixture logs.
+
+Privacy: logs should contain no account credentials, song names, full URLs, token values or request/response bodies. The user should be able to share the file directly from the phone through Android's share sheet, with no PC or ADB.
+
+### C.6 Exact phone reproduction script (preserve state first)
+
+Do not clear app data/cache, reinstall, logout Spotify or disable add-ons before the first baseline. Keep current Spotify and add-on settings unchanged so the original state is captured.
+
+0. Send two identity screenshots first: (a) Android Settings → Apps → Echo Music → App info, showing version/package if visible; (b) Settings → About phone → Android version. Also include the APK filename/source if known. No APK Extractor is needed.
+1. Online test: on stable Wi-Fi or mobile data, open normal Home/Search (not Spotify-imported playlist and not an add-on-specific source), choose one ordinary YouTube Music song, tap Play once, wait 30 seconds. Capture player screenshot with title, elapsed timer, spinner/error state. Note Wi-Fi vs mobile data and exact wait.
+2. Downloaded test: open Downloads and play one already-downloaded song. Wait 15 seconds. Capture player screenshot with elapsed timer/error. Do not create a new download if none is already available; report “no downloaded test track”.
+3. Airplane/local test: enable Airplane mode and ensure Wi-Fi is off. Play the same downloaded song from Downloads/local library. Wait 15 seconds and capture screenshot. Then turn Airplane mode off.
+4. After those baseline results only: if Extensions/Add-ons settings show any enabled endpoints, keep Spotify connected, disable Prefer Extension Audio or all add-ons, and repeat the same online song once. Capture the before/after settings. If no add-ons are configured, skip this test.
+5. Only after logs/screenshots are preserved, optionally test Spotify disconnect. Note that logout globally clears WebView cookies/storage in current code, so a successful playback after logout supports a shared-WebView-state hypothesis but does not isolate Spotify token logic.
+6. If the app visibly exposes Playback Logs, use Copy and paste the text; otherwise there is no confirmed accessible playback-log export in the current UI. Do not use raw ADB/logcat. Wait for the redacted export patch approval if structured logs are needed.
+
+Interpretation:
+- Online fails + downloaded and airplane-local pass: focus on InnerTubeX/PoToken, CDN HTTP, add-on routing, Spotify WebView state.
+- Online and downloaded both fail: inspect MusicService/Media3/decoder/cache/service lifecycle.
+- Downloaded passes online fails only while an add-on is enabled: add-on-first resolution is implicated.
+- Online recovers only after Spotify logout: compare WebView storage cleanup path; not proof of a Spotify API-token conflict.
+
+### Section C status
+- **Findings:** existing Media3/player error and audio diagnostics exist, but no unified redacted resolver-to-audio trace or confirmed phone-accessible export. Existing logs can expose full signed URLs and token prefixes.
+- **Strongest hypothesis:** Spotify login/logout globally clears WebView cookies/storage, including YouTube-origin state used by PoTokenWebView; upstream Issue #1117 reports matching symptoms. Not yet reproduced on the owner's device.
+- **Independent hypothesis:** enabled add-ons can delay ordinary online stream resolution before YouTube fallback; fresh install has no add-ons.
+- **Prepared:** minimal redacted logging patch scope, branch/PR title/description, privacy rules and exact phone test script. No branch or code patch created because owner approval is required for code changes.
+- **Next:** Section D performance baseline and Media3/buffer assessment. Issue #17 remains open; no fixes or merges.
