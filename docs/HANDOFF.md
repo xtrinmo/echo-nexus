@@ -132,3 +132,12 @@ GitHub Actions → Android CI run → **Artifacts** section → download **Echo-
 
 - Whether to delete `app/server.json` (pending user decision).
 - Whether to create separate "Echo Nexus" project board.
+
+## 2026-12-18 — playback fixes in progress
+
+- Owner direction: prioritize a downloadable arm64-v8a Lite APK for Android 11–15; no further audit reports.
+- PR #23 branch `fix/spotify-origin-cookie-isolation` contains Spotify-origin-only WebView cookie/WebStorage cleanup and an 8-second cancellable external add-on resolution deadline with YouTube fallback and redacted source-choice logs.
+- Follow-up compile-safety correction: `ExtensionManager.fetchStream` is now `suspend`, matching its use of cancellable OkHttp `executeRequest`; commit `8eb49247ed45341559a232478bee4b353e5f49bd`.
+- Validation is pending on Actions. No APK, playback pass, merge, or signing claim is made yet.
+- Next implementation targets: lazy Automix model initialization, startup/main-thread blocking removal, deferred PoToken WebView warmup, arm64-only Lite packaging, and APK artifact verification.
+- Signing: no production keystore values or signing keys were accessed or changed.
