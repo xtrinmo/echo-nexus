@@ -320,7 +320,14 @@ constructor(
 
   private fun cleanTitleForSearch(title: String): String = TrackMatcher.cleanTitleForSearch(title)
 
-  private suspend fun executeRequest(request: Request): Response =
+  private data class AddonHttpResponse(
+    val code: Int,
+    val message: String,
+    val isSuccessful: Boolean,
+    val body: String?,
+  )
+
+  private suspend fun executeRequest(request: Request): AddonHttpResponse =
     suspendCancellableCoroutine { continuation ->
       val call = httpClient.newCall(request)
       continuation.invokeOnCancellation { call.cancel() }
@@ -331,11 +338,16 @@ constructor(
           }
 
           override fun onResponse(call: Call, response: Response) {
-            if (continuation.isActive) {
-              continuation.resume(response) { _, value, _ -> value.close() }
-            } else {
-              response.close()
-            }
+            val result =
+              response.use {
+                AddonHttpResponse(
+                  code = it.code,
+                  message = it.message,
+                  isSuccessful = it.isSuccessful,
+                  body = it.body?.string(),
+                )
+              }
+            if (continuation.isActive) continuation.resume(result)
           }
         },
       )
@@ -423,25 +435,25 @@ constructor(
 
             val currentMatch =
               try {
-                searchResponse.use { response ->
-                  val body = response.body?.string()
-                  if (!response.isSuccessful || body.isNullOrEmpty()) {
-                    android.util.Log.e(
-                      "ExtensionManager",
-                      "Search failed: ${response.code} from $searchBase",
-                    )
-                    null
-                  } else {
-                    selectBestMatch(
-                      json.decodeFromString<AddonSearchResponse>(body).tracks,
-                      wantTitle,
-                      wantArtist,
-                      duration,
-                    )
-                  }
+                val body = searchResponse.body
+                if (!searchResponse.isSuccessful || body.isNullOrEmpty()) {
+                  android.util.Log.e(
+                    "ExtensionManager",
+                    "Search failed: ${searchResponse.code}",
+                  )
+                  null
+                } else {
+                  selectBestMatch(
+                    json.decodeFromString<AddonSearchResponse>(body).tracks,
+                    wantTitle,
+                    wantArtist,
+                    duration,
+                  )
                 }
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
               } catch (e: Exception) {
-                android.util.Log.e("ExtensionManager", "Add-on response failed for $searchBase", e)
+                android.util.Log.e("ExtensionManager", "Add-on response parsing failed", e)
                 null
               }
 
@@ -474,17 +486,13 @@ constructor(
 
   private suspend fun fetchStream(url: String): AddonStreamResponse? =
     try {
-      executeRequest(Request.Builder().url(url).build()).use { response ->
-        val body = response.body?.string()
-        if (response.isSuccessful && !body.isNullOrEmpty()) {
-          json.decodeFromString<AddonStreamResponse>(body)
-        } else {
-          android.util.Log.e(
-            "ExtensionManager",
-            "Stream request failed: ${response.code} ${response.message}",
-          )
-          null
-        }
+      val response = executeRequest(Request.Builder().url(url).build())
+      val body = response.body
+      if (response.isSuccessful && !body.isNullOrEmpty()) {
+        json.decodeFromString<AddonStreamResponse>(body)
+      } else {
+        android.util.Log.e("ExtensionManager", "Add-on stream request failed: ${response.code}")
+        null
       }
     } catch (e: kotlinx.coroutines.CancellationException) {
       throw e
