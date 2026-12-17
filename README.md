@@ -10,7 +10,7 @@ Playback · Discovery · Lyrics · Offline listening · A Rust-powered audio cor
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/oreo)
 
-[**Download builds**](https://github.com/xtrinmo/echo-nexus/actions/workflows/android-build.yml) · [**Report a bug**](https://github.com/xtrinmo/echo-nexus/issues/new/choose) · [**Contribute**](CONTRIBUTING.md)
+[**Download builds**](https://github.com/xtrinmo/echo-nexus/actions/workflows/android-build.yml) · [**Report a bug**](https://github.com/xtrinmo/echo-nexus/issues/new/choose) · [**Contribute**](CONTRIBUTING.md) · [**Agent handoff**](docs/AGENT_HANDOFF.md)
 
 </div>
 
