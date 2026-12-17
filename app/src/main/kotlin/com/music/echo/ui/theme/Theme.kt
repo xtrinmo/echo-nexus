@@ -45,7 +45,9 @@ fun echomusicTheme(
 
   val brandFont =
     remember(selectedFontValue, customFontPathValue) {
-      when (AppFont.fromValue(selectedFontValue)) {
+      if (echo.music.iad1tya.BuildConfig.LITE_BUILD) {
+        FontFamily.Default
+      } else when (AppFont.fromValue(selectedFontValue)) {
         AppFont.SYSTEM -> FontFamily.Default
         AppFont.GOOGLE_SANS -> GoogleSansFontFamily
         AppFont.SANS_FLEX -> SansFlexFontFamily
