@@ -278,128 +278,75 @@ jobs:
         retention-days: 14
 
   release:
-    name: Publish Release
-    needs: build
+    name: Publish Lite test Release
+    needs: [build, runtime-smoke]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-    - name: Require production release keystore
-      env:
-        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      shell: bash
-      run: |
-        if [ -z "$KEYSTORE_BASE64" ]; then
-          echo "FAIL: production release keystore is not configured."
-          echo "Refusing to publish debug-signed APKs."
-          exit 1
-        fi
-
-    - name: Download built APKs
+    - name: Download verified arm64 Lite APK
       uses: actions/download-artifact@v7
       with:
         name: Echo-Nexus-Arm64-Lite-APK
         path: dist
 
-    - name: Generate verified release notes and publish arm64 Lite APK asset
+    - name: Publish direct APK asset as a pre-release
       env:
         GH_TOKEN: ${{ github.token }}
         RELEASE_KEYSTORE_CONFIGURED: ${{ secrets.KEYSTORE_BASE64 != '' }}
       shell: bash
       run: |
         set -euo pipefail
-        TAG="nexus-latest"
-        mapfile -t APK_FILES < <(find dist -type f -name '*.apk' -print | sort)
-        if [ "${#APK_FILES[@]}" -ne 1 ]; then
-          echo "FAIL: expected exactly one audited arm64 Lite APK from Echo-Nexus-APKs; found ${#APK_FILES[@]}"
-          printf '%s\\n' "${APK_FILES[@]}"
-          exit 1
+        TAG="v1.4.12-lite.1"
+        TITLE="Echo Nexus Lite arm64 test build"
+        APK="$(find dist -type f -name '*.apk' -print -quit)"
+        test -n "$APK"
+        ASSET="Echo-Nexus-Lite-arm64-v8a.apk"
+        cp "$APK" "$ASSET"
+        BYTES="$(stat -c '%s' "$ASSET")"
+        HUMAN="$(du -h "$ASSET" | cut -f1)"
+        SHA="$(sha256sum "$ASSET" | awk '{print $1}')"
+        if [ "$RELEASE_KEYSTORE_CONFIGURED" = "true" ]; then
+          SIGNING="Configured production keystore (verify certificate fingerprint before upgrading)."
+        else
+          SIGNING="DEBUG-SIGNED test build; not a production release."
         fi
-
-        declare -A LABEL=( [arm64]="arm64-v8a-Lite" )
-        declare -A DEVICE=( [arm64]="64-bit ARM Android phones, Android 8.0+" )
-        declare -A SEEN=()
         NOTES="$(mktemp)"
         trap 'rm -f "$NOTES"' EXIT
-
         {
-          echo "# Echo Nexus — latest verified build"
+          echo "# $TITLE"
           echo
-          echo "- **Source commit:** [${GITHUB_SHA}](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})"
-          echo "- **Build:** GitHub Actions run [${GITHUB_RUN_ID}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
-          echo "- **Verification:** release job only runs after the build job succeeds, including the single-APK, arm64 ABI/native-library and Android signature audit."
-          echo "- **Variant:** FOSS Lite; ONNX Runtime and ONNX model assets omitted; classical DSP fallback retained."
+          echo "- Version: 1.4.12 (versionCode 173)"
+          echo "- Package: echo.music.iad1tya"
+          echo "- ABI: arm64-v8a only"
+          echo "- Size: $HUMAN ($BYTES bytes)"
+          echo "- SHA-256: $SHA"
+          echo "- Commit: $GITHUB_SHA"
+          echo "- Actions: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo "- Signing: $SIGNING"
+          echo "- Android: 11–15 (minSdk 26; targetSdk 36)"
+          echo "- Install/update: if the installed app has a different signing certificate, Android requires uninstalling it first. Back up app data and downloaded music before uninstalling; uninstalling can erase both."
           echo
-          if [ "$RELEASE_KEYSTORE_CONFIGURED" = "true" ]; then
-            echo "> **Signing:** configured release keystore was used. Verify the certificate fingerprint against the project's trusted release-key record before installing/upgrading."
-          else
-            echo "> **WARNING — DEBUG-SIGNED:** no `KEYSTORE_BASE64` release keystore secret was configured. These APKs are CI debug-signed, not production/release-key signed. They may not update an installation signed with a different key. Back up app data before uninstalling any conflicting installation."
-          fi
+          echo "## Lite differences"
+          echo "- ONNX Runtime and neural BeatThis/Silero model assets are omitted."
+          echo "- Neural Automix/Smart Crossmix capabilities are unavailable; classical DSP fallback remains."
+          echo "- Google Cast is unavailable in this FOSS Lite build."
           echo
-          echo "## APK downloads"
+          echo "## Phone test script"
+          echo "1. Install and launch; confirm search returns results and opening a result loads."
+          echo "2. Play an online song for at least 3 minutes; seek, pause/resume, and switch tracks."
+          echo "3. Download a song, enable airplane mode, and play the downloaded copy."
+          echo "4. Connect Spotify, then sign out; confirm YouTube playback still loads."
+          echo "5. Enable one add-on and test a stream; disable it and repeat with YouTube fallback."
+          echo "6. Start playback, lock the screen for 2 minutes, unlock, and test notification controls."
+          echo "7. Scroll/search while audio plays; note UI stalls, buffering, crashes, and battery/heat."
           echo
-          echo "| Asset | Device target | Size | SHA-256 |"
-          echo "|---|---|---:|---|"
+          echo "This is a test pre-release, not a stable production release. Online playback and device responsiveness still require real-device verification."
         } > "$NOTES"
-
-        if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --title "Echo Nexus — latest verified build" \
-            --notes "Preparing release notes from the successful APK audit." --latest
+        if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release upload "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes-file "$NOTES" --prerelease
+        else
+          gh release create "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes-file "$NOTES" --prerelease --target "$GITHUB_SHA"
         fi
-
-        for apk in "${APK_FILES[@]}"; do
-          base="$(basename "$apk")"
-          key=""
-          case "$base" in
-            *arm64*) key="arm64" ;;
-            *armeabi*) key="armeabi" ;;
-            *x86_64*) key="x86_64" ;;
-            *universal*) key="universal" ;;
-            *) echo "FAIL: cannot classify APK filename: $base"; exit 1 ;;
-          esac
-          if [ -n "${SEEN[$key]:-}" ]; then
-            echo "FAIL: duplicate APK variant: $key"
-            exit 1
-          fi
-          SEEN[$key]=1
-          asset="EchoNexus-${LABEL[$key]}.apk"
-          cp "$apk" "$asset"
-          bytes="$(stat -c '%s' "$asset")"
-          human="$(du -h "$asset" | cut -f1)"
-          digest="$(sha256sum "$asset" | awk '{print $1}')"
-          echo "| [${asset}](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${asset}) | ${DEVICE[$key]} | ${human} (${bytes} bytes) | $digest |" >> "$NOTES"
-          echo "Uploading $asset — $human — SHA-256 $digest"
-          gh release upload "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --clobber
-        done
-
-        for key in arm64; do
-          if [ -z "${SEEN[$key]:-}" ]; then
-            echo "FAIL: required APK variant missing: $key"
-            exit 1
-          fi
-        done
-
-        {
-          echo
-          echo "## Installation guidance"
-          echo
-          echo "- Choose **arm64-v8a** for most modern Android phones."
-          echo "- This Lite APK targets arm64-v8a devices only; Android 8.0+ is supported by the app minimum SDK."
-          echo "- Neural Automix models are omitted; ordinary playback and classical DSP remain."
-          echo
-          echo "One standalone APK asset; no ZIP bundle is required."
-        } >> "$NOTES"
-
-        gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
-          --title "Echo Nexus — latest verified build" \
-          --notes-file "$NOTES" --latest
-
-    - name: Upload arm64 Lite APK
-      uses: actions/upload-artifact@v7
-      with:
-        name: Echo-Nexus-Arm64-Lite-APK
-        path: app/build/outputs/apk/arm64Lite/**/*.apk
-        if-no-files-found: error
-        retention-days: 14
