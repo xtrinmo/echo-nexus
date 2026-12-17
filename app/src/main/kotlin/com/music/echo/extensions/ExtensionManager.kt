@@ -33,8 +33,10 @@ import okhttp3.Request
 /** Hard upper bound for add-on-first playback resolution; null means use YouTube. */
 internal const val ADDON_RESOLUTION_TIMEOUT_MS = 8_000L
 
-internal suspend fun <T> resolveAddonWithinTimeout(resolve: suspend () -> T?): T? =
-  withTimeoutOrNull(ADDON_RESOLUTION_TIMEOUT_MS) { resolve() }
+internal suspend fun <T> resolveAddonWithinTimeout(
+  timeoutMs: Long = ADDON_RESOLUTION_TIMEOUT_MS,
+  resolve: suspend () -> T?,
+): T? = withTimeoutOrNull(timeoutMs.coerceIn(1L, ADDON_RESOLUTION_TIMEOUT_MS)) { resolve() }
 
 @Serializable
 data class AddonEndpoint(
