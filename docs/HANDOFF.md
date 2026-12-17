@@ -23,7 +23,7 @@ Updated: 2026-12-18
 - A debug-signed APK may require uninstalling an older differently signed app; back up app data/downloads first. Production release remains guarded by the required signing secrets.
 
 ## Active work
-- Fix branch: `fix/spotify-origin-cookie-isolation`
-- Pull request #23 was closed unmerged; do not assume it is integrated.
-- Reopen the work through a new PR from the latest fix-branch commit, then merge only after CI is green.
+- Fix branch: `fix/echo-nexus-lite-delivery`
+- Pull request [#25](https://github.com/xtrinmo/echo-nexus/pull/25) is open; PR #23 was closed unmerged.
+- Latest CI run [#95](https://github.com/xtrinmo/echo-nexus/actions/runs/50181858309) is queued after the final Lite dependency adjustment; earlier run [#92](https://github.com/xtrinmo/echo-nexus/actions/runs/50181688115) is still in progress on an earlier commit.
 - Do not claim an APK exists until the verified Actions artifact is present and its package, ABI, size, SHA-256 and signing are recorded.
