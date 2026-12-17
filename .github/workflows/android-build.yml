@@ -291,6 +291,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v7
+
     - name: Download verified APKs
       uses: actions/download-artifact@v7
       with:
