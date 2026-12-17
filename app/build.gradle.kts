@@ -223,11 +223,6 @@ android {
 
   androidResources { generateLocaleConfig = true }
 
-  if (echoLite) {
-    // Lite builds retain classical DSP and omit every ONNX model asset.
-    sourceSets.getByName("main").assets.exclude("**/*.onnx")
-  }
-
   packaging {
     jniLibs {
       useLegacyPackaging = true
