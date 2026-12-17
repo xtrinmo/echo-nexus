@@ -6582,6 +6582,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
   /** Load optional neural models only after the user actually starts Automix. */
   private fun ensureAutomixModelsLoaded() {
+    if (echo.music.iad1tya.BuildConfig.LITE_BUILD) return
     if (BeatAnalyzer.tracker != null || automixModelLoadStarted) return
     automixModelLoadStarted = true
     scope.launch(Dispatchers.IO) {
