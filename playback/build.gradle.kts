@@ -20,6 +20,14 @@ android {
   productFlavors {
     create("gms") { dimension = "variant" }
     create("foss") { dimension = "variant" }
+    create("lite") { dimension = "variant" }
+  }
+  sourceSets {
+    // Neural models are present only in full FOSS/GMS APKs. Lite receives no model assets.
+    getByName("main").assets.setSrcDirs(emptyList<String>())
+    getByName("foss").assets.srcDir("src/main/assets")
+    getByName("gms").assets.srcDir("src/main/assets")
+    getByName("lite").assets.setSrcDirs(emptyList<String>())
   }
   testOptions {
     unitTests.isReturnDefaultValues = true
