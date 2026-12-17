@@ -44,7 +44,8 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   // Beat This! (beat and downbeat tracking network) runs on ONNX Runtime: the app already ships it.
-  implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+  // Compile model adapters without forcing ONNX Runtime into Lite app variants.
+  compileOnly("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
   // On the PC (unit tests, the mix bench) the desktop build of the same API.
   testImplementation("com.microsoft.onnxruntime:onnxruntime:1.28.0")
 }
