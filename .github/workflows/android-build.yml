@@ -154,7 +154,7 @@ jobs:
         STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
       run: |
         chmod +x gradlew
-        ./gradlew assembleArm64FossRelease -PechoLite=true
+        ./gradlew assembleArm64LiteRelease -PechoLite=true
 
     - name: Build per-ABI Release APKs (debug-signed, minified)
       if: ${{ env.KEYSTORE_BASE64 == '' }}
@@ -176,7 +176,7 @@ jobs:
         # Revalidate cached Maven metadata and retry resolution against configured repositories.
         ./gradlew --no-daemon --max-workers=1 --refresh-dependencies --info \
           -Pkotlin.compiler.execution.strategy=in-process \
-          assembleArm64FossRelease -PechoLite=true
+          assembleArm64LiteRelease -PechoLite=true
 
     - name: Verify APK count, size, SHA-256, signatures and ABI contents
       shell: bash
@@ -203,7 +203,7 @@ jobs:
         for apk in "${APK_FILES[@]}"; do
           rel="${apk#app/build/outputs/apk/}"
           case "$rel" in
-            arm64Foss/*) expected_abis=(arm64-v8a) ;;
+            arm64Lite/*) expected_abis=(arm64-v8a) ;;
             *)
               echo "FAIL: unexpected APK variant path: $rel"
               exit 1
