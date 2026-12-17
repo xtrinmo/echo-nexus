@@ -247,3 +247,96 @@ Largest individual entries:
 4. Obtain full arm64 APK artifact inventory and profile startup, memory, Compose/image jank and playback buffer behavior.
 5. Propose an arm64-focused CI/test matrix separately; do not change workflows or ABI outputs until owner approval.
 6. Keep Issue #17 open permanently. This handoff update is on the existing `docs/agent-handoff` branch/PR #18, not merged to main.
+
+## 2026-12-17 — Section A: large assets / AI model investigation (read-only)
+
+### Scope and provenance
+- Built on the earlier arm64 audit; no model, font, dictionary, native library, Gradle dependency, source file, workflow, or Release asset was removed or changed.
+- APK evidence is from Android CI run [#46](https://github.com/xtrinmo/echo-nexus/actions/runs/50064428520), PR commit `d2f6684bc680a94e31a3ea47c6f1d3df43d6298c`, not main HEAD `3fbd82f`.
+- The APK artifact archive is 475,365,350 bytes. The full archive exceeds the available artifact-materialization limit, so this pass did not extract every APK entry. Previously recorded run #46 ZIP analysis provides exact compressed/uncompressed values for the largest entries; GitHub main tree blob sizes provide exact repository source sizes for other files. Where per-entry APK compression or mapping was not exposed, it is marked unknown rather than guessed.
+
+### A.1 Model inventory and active paths
+
+| Asset | Repository path / source bytes | APK path / run #46 size | Active code evidence and load behavior |
+|---|---|---|---|
+| Beat This! small0 network | `playback/src/main/assets/beatthis/beat_this_small.onnx`, 10,499,000 B | `assets/beatthis/beat_this_small.onnx`; 10,499,000 uncompressed / 8,008,920 compressed | **Active** automix beat/downbeat network. MusicService reads it in `scope.launch(Dispatchers.IO)` at lines 1853–1877. |
+| Beat This! log-mel front end | `playback/src/main/assets/beatthis/mel_spectrogram.onnx`, 302,301 B | `assets/beatthis/mel_spectrogram.onnx`; exact APK compressed size not in recorded log | **Active** with small0 network; same IO loader. Both sessions are created in `BeatThisTracker` lines 26–38. |
+| Silero VAD | `playback/src/main/assets/silero/silero_vad.onnx`, 2,204,103 B | `assets/silero/silero_vad.onnx`; exact APK compressed size not in recorded log | **Active optional** voice-activity detector for automix vocal timing. Loaded after Beat This! succeeds, inside the same IO coroutine at MusicService lines 1894–1900. Failure is caught; voice timing is omitted. |
+| Beat This! final0 Q8 | `app/src/main/assets/beat_this_final0_q8.onnx`, 23,138,816 B | `assets/beat_this_final0_q8.onnx`; 23,138,816 uncompressed / 19,526,407 compressed | **No active MusicService load found.** Separate app `smart/BeatTracker.kt` declares `MODEL_ASSET`, but its private `session()` is not called by the class's own code; the active service instead instantiates playback-module `BeatThisTracker` with small0. Strong dead/incomplete asset candidate, but not removed. |
+| Vocal separation model | `app/src/main/assets/vocals_umxhq_int8.onnx`, 9,054,206 B | `assets/vocals_umxhq_int8.onnx`; 9,054,206 uncompressed / 3,203,798 compressed | **No loader/caller identified in the active service path.** Do not confuse with Silero VAD. The source `StemSeparator` expects a map of four Spleeter models; this single asset is not loaded by that class in the inspected paths. Strong orphan candidate; not removed. |
+
+Primary code:
+- [MusicService model initialization, IO dispatcher and graceful catch](https://github.com/xtrinmo/echo-nexus/blob/main/app/src/main/kotlin/com/music/echo/playback/MusicService.kt#L1853-L1900)
+- [BeatThisTracker creates mel + network ONNX sessions](https://github.com/xtrinmo/echo-nexus/blob/main/playback/src/main/kotlin/echo/music/iad1tya/playback/audio/BeatThisTracker.kt#L26-L38)
+- [BeatAnalyzer optional tracker and VAD](https://github.com/xtrinmo/echo-nexus/blob/main/playback/src/main/kotlin/echo/music/iad1tya/playback/audio/BeatAnalyzer.kt#L777-L784)
+- [BeatAnalyzer fallback to onset/DSP statistics if tracker absent or fails](https://github.com/xtrinmo/echo-nexus/blob/main/playback/src/main/kotlin/echo/music/iad1tya/playback/audio/BeatAnalyzer.kt#L499-L540)
+- [Silero detector session](https://github.com/xtrinmo/echo-nexus/blob/main/playback/src/main/kotlin/echo/music/iad1tya/playback/audio/VocalDetector.kt#L17-L47)
+- [Separate app BeatTracker model path](https://github.com/xtrinmo/echo-nexus/blob/main/app/src/main/kotlin/echo/music/iad1tya/playback/smart/BeatTracker.kt#L12-L58)
+- [StemSeparator requires four model byte arrays](https://github.com/xtrinmo/echo-nexus/blob/main/playback/src/main/kotlin/echo/music/iad1tya/playback/audio/StemSeparator.kt#L15-L39)
+
+### A.2 Native/media runtime and other large data
+
+| Component | Repository source / dependency | APK evidence | Use / load assessment |
+|---|---|---|---|
+| ONNX Runtime | `com.microsoft.onnxruntime:onnxruntime-android:1.28.0` in app Gradle line 372 and playback Gradle lines 46–49 | `lib/arm64-v8a/libonnxruntime.so`, 28,637,280 uncompressed / 10,573,089 compressed | Needed by active Beat This! and Silero sessions. Native runtime is first initialized when `OrtEnvironment.getEnvironment()` is reached from model constructors, currently on the IO model-load coroutine. It is packaged even when no AI feature is used. |
+| FFmpeg / FFmpegKit | app Gradle line 370: `libs.ffmpeg.kit.audio` | `lib/arm64-v8a/libavcodec.so`, 10,153,232 / 5,647,358; other FFmpeg .so sizes not available from the recorded APK summary | No direct FFmpegKit callsite was identified in the examined active paths. Main playback is Media3; automix `AudioDecoder` uses Android `MediaCodec`; `LocalFileDownloader` uses OkHttp. Treat FFmpegKit as a removable candidate only after exhaustive symbol/reference and dependency checks. |
+| Kuromoji IPADIC | app Gradle line 323: `libs.kuromoji.ipadic` | `com/atilika/kuromoji/ipadic/`; `tokenInfoDictionary.bin` 9,411,048 / 2,845,158; complete dictionary total not recorded | Library is a Japanese morphological analyzer. The exact user-facing caller/initialization thread was not established in this pass; preserve until Japanese lyric/search use and dictionary data dependencies are traced. |
+| QuickJS | app Gradle line 371: `io.github.dokar3:quickjs-kt-android:1.0.14` | QuickJS native library exact APK name/size not available in recorded APK summary | User-visible community JS add-on/module execution. `QuickJsExecutor.loadModule()` runs on `Dispatchers.Default`; ModuleManager uses IO for network/cache work. Not needed for ordinary YouTube playback unless a selected add-on is used. |
+| Google Sans Flex | `app/src/main/res/font/google_sans_flex.ttf`, 4,607,592 B | APK `res/fU.ttf` matches size: 4,607,592 / 2,743,362 | User-selectable font. |
+| Sans Flex | `app/src/main/res/font/sans_flex.ttf`, 3,997,148 B | APK `res/au.ttf` matches size: 3,997,148 / 2,350,812 | User-selectable font. |
+| Other source fonts | `dot_gothic_16.ttf` 2,069,236 B; `inter.ttf` 876,576 B; `jetbrains_mono.ttf` 187,208 B; `plus_jakarta_sans.ttf` 176,288 B; `outfit.ttf` 110,884 B; `bbh_bartle_regular.ttf` 17,880 B | Exact APK inclusion/mapping/entry compression not separately exposed | FontSelectionScreen exposes System, Google Sans, Sans Flex, Outfit and Plus Jakarta Sans. Theme default is System; bundled families are selected on demand. Do not assume all source fonts survive release resource shrinking. |
+| Rust metadata | `app/src/main/jniLibs/arm64-v8a/libecho_metadata.so`, 1,774,816 B source | APK `lib/arm64-v8a/libecho_metadata.so`; individual final size not separately reported | Loaded when `NativeMetadataCleaner` is first referenced by `MetadataCleaner.clean()`. Kotlin cleaner fallback remains if native load fails or native result is null. Not a stream decoder. |
+| Rust DSP | `audio-dsp/src/main/jniLibs/arm64-v8a/libecho_dsp.so`, 357,744 B source | APK `lib/arm64-v8a/libecho_dsp.so`; individual final size not separately reported | `NativeDspBridge` declares System.loadLibrary, but active `DspControllerImpl` builds Kotlin Media3 AudioProcessors and no call from that controller to NativeDspBridge was found. Native bridge's full production call graph remains unverified. |
+| USB audio | `usbaudio/src/main/jniLibs/arm64-v8a/libusbaudio_driver.so`, 465,520 B source | APK `lib/arm64-v8a/libusbaudio_driver.so`; individual final size not separately reported | Loaded when `UsbAudioDriver` initializes through `UsbDacManager`; specific USB DAC path only. Without native library, JVM-style parser fallback exists but Android native stream operations return no stream; built-in Media3 phone-speaker playback does not use this USB path. |
+
+Code evidence:
+- [app Gradle dependencies](https://github.com/xtrinmo/echo-nexus/blob/main/app/build.gradle.kts#L320-L372)
+- [playback ONNX dependency](https://github.com/xtrinmo/echo-nexus/blob/main/playback/build.gradle.kts#L46-L49)
+- [QuickJS executor load on Default dispatcher](https://github.com/xtrinmo/echo-nexus/blob/main/app/src/main/kotlin/echo/music/iad1tya/data/sources/module/QuickJsExecutor.kt#L47-L90)
+- [Font selection default and supported bundled families](https://github.com/xtrinmo/echo-nexus/blob/main/app/src/main/kotlin/com/music/echo/ui/screens/settings/FontSelectionScreen.kt#L64-L110)
+- [Theme selects System font by default preference](https://github.com/xtrinmo/echo-nexus/blob/main/app/src/main/kotlin/com/music/echo/ui/theme/Theme.kt#L24-L59)
+- [Metadata native fallback](https://github.com/xtrinmo/echo-nexus/blob/main/metadata/src/main/kotlin/com/music/echo/metadata/cleaner/MetadataCleaner.kt#L8-L10)
+- [Native metadata library load](https://github.com/xtrinmo/echo-nexus/blob/main/metadata/src/main/kotlin/com/music/echo/metadata/cleaner/NativeMetadataCleaner.kt#L5-L14)
+- [Kotlin DSP controller builds Media3 processors](https://github.com/xtrinmo/echo-nexus/blob/main/audio-dsp/src/main/kotlin/echo/music/dsp/controller/DspControllerImpl.kt#L63-L100)
+- [USB driver native load and fallback](https://github.com/xtrinmo/echo-nexus/blob/main/usbaudio/src/main/kotlin/echo/music/usbaudio/UsbAudioDriver.kt#L18-L65)
+
+### A.3 Thread/startup/performance interpretation
+- The active Beat This! + Silero models are read and initialized in `Dispatchers.IO`, not the main thread (MusicService 1853–1900). However, the current code attempts this model initialization unconditionally when MusicService is created, not only after the user enables Smart Crossmix/automix. This can compete for CPU and native memory during service startup/playback even if the user never uses automix. It is a plausible avoidable cost, not a proven cause of the owner's playback failure.
+- Beat analysis itself uses a two-thread, below-normal-priority `analysisDispatcher` (MusicService 369–390) and may fetch/decode audio for analysis. It is not the ordinary Media3 stream decoder.
+- `beat_this_small` + `mel_spectrogram` are a pair; both sessions are created by BeatThisTracker. Removing one alone disables model beat tracking. If absent or inference fails, BeatAnalyzer falls back to classical onset/DSP statistics.
+- Silero is optional; failure removes vocal timing cues but does not inherently stop regular playback or beat analysis.
+- The app-level `beat_this_final0_q8` class has no invoked private session path in its current implementation; no active service loader uses it. `vocals_umxhq_int8` has no identified loader. Do not retain these as active-feature requirements without further code evidence.
+- Normal online/local playback path is Media3; do not remove Media3, resolver, cache/download path, Android decoder, or playback service as part of an AI-size optimization.
+
+### A.4 License / redistribution notes
+- Beat This! small0 model and mel front-end: repository includes MIT license at `playback/src/main/assets/beatthis/LICENSE`; model conversion attribution points to the published weights.
+- Silero VAD: repository includes MIT license at `playback/src/main/assets/silero/LICENSE`.
+- ONNX Runtime Android 1.28.0: Maven metadata identifies MIT license.
+- FFmpegKit: upstream project documents LGPL v3 by default; a bundle built with GPL-enabled components becomes GPL v3. Confirm the exact resolved AAR/build variant and preserve the corresponding notices/source obligations before redistributing.
+- QuickJS Kotlin Android wrapper 1.0.14 is listed as Apache 2.0; verify bundled QuickJS engine notices too.
+- Kuromoji IPADIC is Apache 2.0, but its repository documents third-party dictionary data and NOTICE obligations.
+- Google Sans Flex, Plus Jakarta Sans and other Google Fonts families should be distributed with their applicable font license notices (typically OFL 1.1); Google Sans names are trademarks and must not imply Google affiliation.
+- `beat_this_final0_q8.onnx` and `vocals_umxhq_int8.onnx` have no adjacent model-specific license notice identified in the app assets. Confirm provenance/license before shipping them in a public release or serving them from a model-download endpoint.
+- Repository root is GPL-3.0. Rust crate Cargo manifests do not declare a more specific per-crate license; preserve the repository license and audit dependency notices.
+
+### A.5 Optimization options — proposal only
+
+1. **Keep as-is:** no implementation risk and no size saving. Not recommended as the long-term choice because model initialization currently occurs on MusicService creation even when automix is not used.
+2. **On-demand model download:** move only verified/needed AI model files out of base APK; download on first explicit Automix/Smart Crossmix use, store under app-private `filesDir/models/<model-version>/`, verify pinned SHA-256 and expected byte count, download to a temporary file then atomically rename, keep one previous compatible version for rollback, and expose progress/retry. No model download at app startup. Offline playback/search remain unaffected; first-time AI use requires internet, and absent/corrupt models must fall back to DSP-only analysis. Known compressed saving from the three large model entries is 30,739,125 B, plus compressed savings for mel/Silero not separately recorded. ONNX Runtime (10,573,089 B compressed) remains in base unless separately split.
+3. **Arm64 Lite + Full flavors (recommended proposal):** introduce an explicit feature dimension alongside existing ABI/variant dimensions. Lite keeps Media3, resolver, cache, downloads and ordinary local/online playback, but excludes ONNX Runtime and all AI model payloads; Full keeps AI models and ONNX runtime. In Lite, gate the model initialization and remove/replace ONNX-referencing classes at source-set/dependency level so no missing-class crash can occur. BeatAnalyzer's DSP/onset fallback can remain; Smart Crossmix loses neural beat tracking and Silero vocal timing. Known lower-bound size saving is 41,312,214 B (three measured ONNX models + ONNX Runtime) plus compressed mel/Silero savings. Removing the two large optional font families as part of a system-font-only Lite profile adds 5,094,174 B known saving. That gives an estimated APK around 58–59 MB before any additional optional-library/dictionary cuts; exact size requires a built and audited Lite APK.
+4. **Smaller/quantized replacement models:** benchmark a smaller beat tracker and smaller VAD against the current model on a labelled test set. Compare BPM error, beat/downbeat phase error, false/missed vocal boundaries, CPU time, peak native memory and thermal cost. The `beat_this_final0_q8` file is not a safe drop-in replacement: its class is not integrated and no quality comparison is available. No replacement is recommended until this benchmark exists.
+5. **Fonts/dictionary/R8:** Release already enables minification and resource shrinking (`app/build.gradle.kts:159-160`). Keep System as the default and consider a Lite profile without optional font selection; subset any retained variable font only after validating Bengali/English/Japanese glyph coverage and shaping. Kuromoji's largest single dictionary blob is 2,845,158 compressed bytes; do not remove it until Japanese lyric/search callers and dictionary NOTICE obligations are traced. Resource shrinking does not automatically remove arbitrary `assets/` model files.
+
+### A.6 Smallest safe music-only arm64 proposal
+- Proposed baseline: keep Media3, InnerTubeX resolver, queue, search, local/downloaded playback, cache, notifications and Android codecs. Exclude ONNX Runtime and all AI model payloads; gate model initialization; use the existing classical DSP/onset fallback for any retained basic crossfade/automix. Use Android System font and remove custom-font picker only if approved.
+- This removes AI beat tracking, Silero voice-activity timing and any model-based stem/vocal separation path. It does **not** intentionally remove ordinary online streaming or downloaded/local playback.
+- Known minimum saving: 41.31 MB from the three measured models plus ONNX Runtime, plus mel/Silero compressed savings not reported; optional two large fonts add 5.09 MB if removed. Indicative size: roughly 58–59 MB with the known cuts, not a verified build size.
+- Do not yet cut FFmpegKit, Kuromoji, QuickJS, USB audio or native metadata: their exact user-facing call paths and full APK entry sizes remain incompletely traced. The safest Lite candidate is therefore not yet the absolute smallest possible APK.
+- No option has been implemented. Owner approval is required before removing AI features, models, runtime, or fonts.
+
+### Section A status
+- **Findings:** active Beat This! small0 + mel and Silero VAD load on IO from MusicService creation; DSP fallback exists; final0 and vocals_umxhq are strong unused/orphan candidates; ONNX runtime and optional large fonts are major package costs.
+- **Proven:** model file sizes and main active load path; fallback behavior; model load thread; two large font mappings; Release R8/resource shrinking enabled.
+- **Not proven:** full per-entry APK inventory for all FFmpeg/QuickJS/native libraries; Kuromoji callsite; every font's final APK inclusion; exact model-license provenance for final0/vocals_umxhq; measured device startup/RAM cost.
+- **Next:** proceed to Section B lifecycle audit; do not implement any A optimization without explicit approval.
+- **Issue #17 remains permanently open. PR #18 handoff branch remains unmerged; PR #21 duplicate remains open and contains a `Closes #17` body conflict. Future canonical handoff filename remains `docs/HANDOFF.md`; no duplicate consolidation or merge performed.
