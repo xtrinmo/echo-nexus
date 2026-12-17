@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -27,7 +29,11 @@ import okhttp3.Request
 internal const val ADDON_RESOLUTION_TIMEOUT_MS = 8_000L
 
 internal suspend fun <T> resolveAddonWithinTimeout(resolve: suspend () -> T?): T? =
-  withTimeoutOrNull(ADDON_RESOLUTION_TIMEOUT_MS) { resolve() }
+  withTimeoutOrNull(ADDON_RESOLUTION_TIMEOUT_MS) {
+    // Add-on adapters still contain synchronous OkHttp execute() calls. Run them on an
+    // interruptible IO thread so the overall deadline can cancel the network work as well.
+    runInterruptible(Dispatchers.IO) { runBlocking { resolve() } }
+  }
 
 @Serializable
 data class AddonEndpoint(
