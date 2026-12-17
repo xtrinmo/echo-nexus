@@ -150,3 +150,12 @@ GitHub Actions → Android CI run → **Artifacts** section → download **Echo-
 - Android CI is being narrowed to one `arm64-v8a` FOSS Lite APK. Verification now checks the single APK's ABI/native libraries and rejects ONNX model assets or the ONNX Runtime native library.
 - The emulator smoke job was switched to an ARM64 Android 15 image to match the APK. This remains pending and may be constrained by hosted-runner ARM emulation.
 - No APK size/hash or playback pass is claimed until the artifact and test jobs complete.
+
+## 2026-12-18 — CI handoff / current blocker
+
+- Consolidated implementation is on PR [#24](https://github.com/xtrinmo/echo-nexus/pull/24), branch `fix/arm64-lite-playback`, head `bb3cfa5a3c03e34aca06aa82a9ee435facc51260`.
+- PR #23 is closed as superseded. PR #24 includes the dedicated `lite` app/playback product flavor, `-PechoLite=true` packaging switch, ONNX compile-only/runtime exclusion, and CI assertions for no model assets or ONNX Runtime in the APK.
+- The Android CI workflow was simplified to one arm64 Lite build/verification and an ARM64 Android 15 emulator smoke. Duplicate build/verification steps were removed.
+- Two earlier workflow runs for head `810466e` completed with failure and returned no jobs through the connector. The current head has no associated pull_request run visible to the connector. The connector exposes no workflow-dispatch action.
+- Exact manual workflow trigger steps are at the top of Issue #17. Owner must run Actions → Android CI → Run workflow → branch `fix/arm64-lite-playback`.
+- No APK artifact, hash, size, emulator pass, or physical playback pass is verified yet. Do not claim delivery until the artifact is downloaded and verified.
