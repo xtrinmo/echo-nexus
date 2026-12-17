@@ -5389,6 +5389,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
             androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
           )
         }
+        PlaybackTraceLogger.record(this@MusicService, "resolve", "local", "selected")
         return@Factory dataSpec
       }
 
@@ -5645,23 +5646,31 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                 val elapsedMs =
                   android.os.SystemClock.elapsedRealtime() - addonResolutionStartedAt
                 if (resolved == null) {
-                  android.util.Log.i(
-                    "PlaybackTrace",
-                    "source=addon result=miss_or_timeout elapsedMs=$elapsedMs fallback=youtube",
+                  PlaybackTraceLogger.record(
+                    this@MusicService,
+                    event = "resolve",
+                    source = "addon",
+                    result = "miss_or_timeout_youtube_fallback",
+                    elapsedMs = elapsedMs,
                   )
                 } else {
-                  android.util.Log.i(
-                    "PlaybackTrace",
-                    "source=addon result=selected path=external elapsedMs=$elapsedMs",
+                  PlaybackTraceLogger.record(
+                    this@MusicService,
+                    event = "resolve",
+                    source = "addon",
+                    result = "selected_external",
+                    elapsedMs = elapsedMs,
                   )
                 }
                 resolved
               } else null
             if (extStream == null && canUseAddon && hasEnabledAddons && extensionManager.isPacing()) {
               markAddonFailed(mediaId, paced = true)
-              android.util.Log.i(
-                "PlaybackTrace",
-                "source=addon result=paced fallback=youtube",
+              PlaybackTraceLogger.record(
+                this@MusicService,
+                event = "resolve",
+                source = "addon",
+                result = "paced_youtube_fallback",
               )
             }
             Timber.tag("MusicService").d("Add-on stream result present=${extStream != null}")
@@ -5752,11 +5761,19 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                 ),
               )
             } else {
-              YTPlayerUtils.playerResponseForPlayback(
-                videoId = mediaId,
-                audioQuality = youtubeQualityFor(lockedQuality),
-                connectivityManager = connectivityManager,
+              val youtubeResult =
+                YTPlayerUtils.playerResponseForPlayback(
+                  videoId = mediaId,
+                  audioQuality = youtubeQualityFor(lockedQuality),
+                  connectivityManager = connectivityManager,
+                )
+              PlaybackTraceLogger.record(
+                this@MusicService,
+                event = "resolve",
+                source = "youtube",
+                result = if (youtubeResult.isSuccess) "resolved" else "failed",
               )
+              youtubeResult
             }
           }
           .getOrElse { throwable ->
