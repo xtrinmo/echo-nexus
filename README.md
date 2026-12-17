@@ -26,6 +26,10 @@ The project direction is:
 
 This repository is actively evolving. Feature availability, provider behavior, and platform compatibility can vary by build; items described below are project capabilities or areas of development, not a guarantee that every integration is production-ready.
 
+## Handoff / docs
+
+See [docs/HANDOFF.md](docs/HANDOFF.md) for audit findings, project status, decisions, and next steps.
+
 ## Screenshots
 
 | Home | Player / Library | Lyrics |
