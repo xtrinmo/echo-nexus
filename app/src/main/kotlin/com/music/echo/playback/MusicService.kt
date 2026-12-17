@@ -5634,20 +5634,41 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                 ?: trackedDurationMs.takeIf { trackedMediaItem?.mediaId == mediaId && it > 0 }
 
             val addonResolutionStartedAt = android.os.SystemClock.elapsedRealtime()
+            var addonResolutionPath = "none"
             val extStream =
               if (canUseAddon && hasEnabledAddons) {
                 val resolved =
                   com.music.echo.extensions.resolveAddonWithinTimeout {
-                    if (extensionManager.hasEnabledAddons()) {
-                      extensionManager.resolveStream(
-                        knownTitle,
-                        knownArtist,
-                        knownDuration,
-                        mediaId,
-                        dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
-                      )
+                    val externalStream =
+                      if (extensionManager.hasEnabledAddons()) {
+                        extensionManager.resolveStream(
+                          knownTitle,
+                          knownArtist,
+                          knownDuration,
+                          mediaId,
+                          dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                        )
+                      } else {
+                        null
+                      }
+                    if (externalStream != null) {
+                      addonResolutionPath = "external"
+                      externalStream
                     } else {
-                      null
+                      val builtInStream =
+                        kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                          kotlinx.coroutines.runBlocking {
+                            ExtraAudioSources.resolveAsAddonStream(
+                              title = knownTitle,
+                              artist = knownArtist,
+                              durationMs = knownDuration,
+                              enableMonochrome = dataStore.get(MonochromeSourceEnabledKey, false),
+                              enableJioSaavn = dataStore.get(JioSaavnSourceEnabledKey, false),
+                            )
+                          }
+                        }
+                      if (builtInStream != null) addonResolutionPath = "built_in"
+                      builtInStream
                     }
                   }
                 val elapsedMs =
@@ -5665,7 +5686,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                     this@MusicService,
                     event = "resolve",
                     source = "addon",
-                    result = "selected_external",
+                    result = "selected_$addonResolutionPath",
                     elapsedMs = elapsedMs,
                   )
                 }
