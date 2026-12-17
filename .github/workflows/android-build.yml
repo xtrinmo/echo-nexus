@@ -322,46 +322,7 @@ jobs:
         arch: x86_64
         profile: pixel_2
         disable-animations: true
-        script: |
-          # The runner invokes this script with /usr/bin/sh. Keep it POSIX-compatible.
-          # Avoid Bash-only arrays, mapfile, process substitution, and pipefail.
-          set -eu
-
-          APK_COUNT="$(find dist -type f -name '*universal*foss*release*.apk' -print | wc -l | tr -d ' ')"
-          if [ "$APK_COUNT" -ne 1 ]; then
-            echo "Expected exactly one universal FOSS release APK; found $APK_COUNT"
-            find dist -type f -name '*.apk' -print
-            exit 1
-          fi
-
-          APK="$(find dist -type f -name '*universal*foss*release*.apk' -print | sed -n '1p')"
-          if [ -z "$APK" ]; then
-            echo "FAIL: universal FOSS release APK path is empty"
-            exit 1
-          fi
-
-          echo "Installing: $APK"
-          adb install -r "$APK"
-          adb shell am force-stop echo.music.iad1tya
-          adb logcat -c
-          adb shell am start -W -n echo.music.iad1tya/.MainActivity
-          sleep 20
-
-          PID="$(adb shell pidof echo.music.iad1tya | tr -d '\r')"
-          if [ -z "$PID" ]; then
-            echo "FAIL: app process is not running after launch"
-            adb logcat -d -s AndroidRuntime:E
-            exit 1
-          fi
-
-          adb logcat -d -s AndroidRuntime:E > runtime-smoke-logcat.txt
-          if grep -q "FATAL EXCEPTION" runtime-smoke-logcat.txt; then
-            echo "FAIL: fatal Android runtime exception detected"
-            cat runtime-smoke-logcat.txt
-            exit 1
-          fi
-
-          echo "PASS: universal APK installed; MainActivity launched; process $PID remained alive for 20 seconds; no fatal AndroidRuntime exception."
+        script: sh scripts/android-emulator-smoke.sh
     - name: Preserve emulator runtime log
       if: always()
       uses: actions/upload-artifact@v7
