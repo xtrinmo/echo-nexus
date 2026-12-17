@@ -343,6 +343,17 @@ jobs:
     permissions:
       contents: write
     steps:
+    - name: Require production release keystore
+      env:
+        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      shell: bash
+      run: |
+        if [ -z "$KEYSTORE_BASE64" ]; then
+          echo "FAIL: production release keystore is not configured."
+          echo "Refusing to publish debug-signed APKs."
+          exit 1
+        fi
+
     - name: Download built APKs
       uses: actions/download-artifact@v7
       with:
