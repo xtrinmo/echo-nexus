@@ -165,3 +165,85 @@ Repository guidance specifies JDK 21, Android SDK/compile SDK 37, Android NDK `2
 - **Do not** delete files, merge to `main`, or publish/update a Release without explicit owner approval.
 - **Do not** expose secrets, infer local grep output, claim an unverified file is unused, or call a build green when a job failed.
 - **Open questions for owner:** Please provide the raw local `git grep` output/exit code; confirm whether/when production signing secrets will be configured; confirm owner-controlled Last.fm rotation status.
+
+
+## 2026-12-17 — arm64-v8a-first audit (read-only)
+
+### Owner direction
+- Primary engineering target is **arm64-v8a** for budget/mid-range Android 11–15+ devices with low-to-mid RAM.
+- Do not spend refinement effort on armeabi-v7a, x86, or x86_64 yet. Keep them out of the immediate optimization/test scope; no ABI configuration has been changed.
+- No fixes, merges, deletions, Release publishing, secret changes, or device installs were performed in this audit.
+- Installed APK identity is still unknown pending owner screenshots and APK filename/source. TECNO Spark 10C is one real-device sample, not the only target.
+
+### Repository/build configuration (main at 3fbd82f)
+- `app/build.gradle.kts`: namespace `echo.music.iad1tya` (line 34); compileSdk 37 (35); minSdk 26 (40); targetSdk 36 (41); versionCode 173 / versionName 1.4.12 (42–43).
+- Product flavors: dimensions `abi` and `variant` (89); `foss` and `gms` variants (92–102); ABI flavors `universal`, `arm64`, `armeabi`, `x86`, `x86_64` (104–127). arm64 flavor filters to `arm64-v8a` (108–112).
+- Release build enables minification and resource shrinking (lines 159–160). JNI libraries use legacy packaging (218); META-INF exclusions at 223–229.
+- Workflow `.github/workflows/android-build.yml` currently builds four FOSS release APKs serially (lines 177–182): arm64, armeabi-v7a, x86_64, universal. It does not build a separate x86 APK; universal contains x86. Workflow verification expects exactly four APKs (191–195) and verifies the expected ABI directories and three required JNI libraries (206–245).
+- CI also builds Rust JNI libraries for all configured Android ABI targets (workflow lines 52 onward); that work is broader than the owner's new arm64-first priority. No workflow changes made.
+
+### Latest CI artifact evidence — run #46
+- [Run #46](https://github.com/xtrinmo/echo-nexus/actions/runs/50064428520) is a successful **pull_request** Android CI run at commit `d2f6684bc680a94e31a3ea47c6f1d3df43d6298c`, not a main-branch build at current main `3fbd82f`. Treat its APK measurements as evidence for that PR commit only.
+- Build job: [job 154343340579](https://github.com/xtrinmo/echo-nexus/actions/runs/50064428520/job/154343340579). Rust JNI build, required unit tests, APK build, APK count/size/SHA/signature/ABI verification, and upload succeeded. Android 15 x86_64 emulator universal APK install/launch smoke succeeded. Release job was skipped (PR event).
+- `Echo-Nexus-APKs` artifact archive size: 475,365,350 bytes (all four APKs, not the APK size).
+- Exact APK measurements from build log:
+  - arm64: 104,952,133 bytes (101M); SHA-256 `3e9e1df6185020b0c07e5427436f7dee2133bfd98644042653c85278f68077c0`; ABI directory only `arm64-v8a`.
+  - armeabi-v7a: 103,920,780 bytes (100M); SHA-256 `728c4164a43d91edf7539cca726f214b2370d049824ea239665a5a42122abadf`.
+  - universal: 173,182,165 bytes (166M); SHA-256 `d11c04f9a6ea70376ec17d5135533e1b8613996fcbb5feb8a0b54a4d7d0c7d51`; ABI dirs arm64-v8a, armeabi-v7a, x86, x86_64.
+  - x86_64: 107,932,751 bytes (103M); SHA-256 `1f34a600e9ef12f8d3f672cff87a24a681277a41dda7e18296c2091fd8bff96e`.
+- All four APKs were v2-signature verified with the CI debug certificate; these are not production-key-signed release APKs.
+
+### arm64 APK size breakdown (run #46)
+CI ZIP analysis for `app-arm64-foss-release.apk` (1,489 entries; uncompressed / compressed bytes):
+- `lib/`: 49,980,448 / 21,319,225
+- `assets/`: 45,793,782 / 32,819,198
+- `com/`: 33,426,790 / 13,324,082
+- `res/`: 29,849,838 / 23,286,082
+- `classes.dex`: 11,530,828 / 5,297,279
+- `classes3.dex`: 8,239,068 / 3,458,408
+- `resources.arsc`: 3,831,740 / 3,831,740
+Largest individual entries:
+- `lib/arm64-v8a/libonnxruntime.so`: 28,637,280 / 10,573,089
+- `assets/beat_this_final0_q8.onnx`: 23,138,816 / 19,526,407
+- `assets/beatthis/beat_this_small.onnx`: 10,499,000 / 8,008,920
+- `lib/arm64-v8a/libavcodec.so`: 10,153,232 / 5,647,358
+- `assets/vocals_umxhq_int8.onnx`: 9,054,206 / 3,203,798
+- Kuromoji IPADIC dictionary files under `com/atilika/kuromoji/ipadic/` are also individually large (for example tokenInfoDictionary.bin 9,411,048 / 2,845,158).
+- Fonts `res/fU.ttf` and `res/au.ttf` are 4,607,592 / 2,743,362 and 3,997,148 / 2,350,812 respectively.
+- Interpretation: APK size is not primarily caused by extra ABIs in the arm64 split. The largest cost centres are ONNX Runtime/native media libraries, bundled ONNX models, Japanese tokenizer dictionary data, fonts/resources, and DEX. No asset/library has been classified as unused; usage analysis is still required before any removal.
+
+### Native libraries
+- Workflow verifies `libecho_dsp.so`, `libusbaudio_driver.so`, and `libecho_metadata.so` exist for each ABI (workflow lines 237–245).
+- Source tree has arm64 JNI libraries: `app/src/main/jniLibs/arm64-v8a/libecho_metadata.so` (1,774,816 bytes), `audio-dsp/src/main/jniLibs/arm64-v8a/libecho_dsp.so` (357,744 bytes), and `usbaudio/src/main/jniLibs/arm64-v8a/libusbaudio_driver.so` (465,520 bytes). These source-file sizes are not identical to final packaged sizes after stripping/compression.
+- CI logs show additional arm64 shared objects in the final app including ONNX Runtime, FFmpeg/FFmpegKit components, QuickJS, and libc++ shared runtime. Exact final APK inventory should be extracted from the arm64 APK artifact if a complete .so list is needed; the present size audit reports the largest entries and category totals, not every library.
+- No claim that any bundled native library or model is unused.
+
+### Android compatibility / foreground service audit
+- Manifest declares `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`, and `MusicService` with `android:foregroundServiceType="mediaPlayback"` (manifest lines 6, 14–16, 499–508). MusicService creates its low-importance notification channel and installs a Media3 `EchoNotificationProvider` (MusicService around lines 1317–1333).
+- MainActivity requests `POST_NOTIFICATIONS` on Android 13+ in `onStart()` (MainActivity around lines 333–345). Media-session notifications are exempt from Android 13 notification permission behavior; if permission is denied, FGS must still have a notification and user visibility differs (Android docs).
+- Android 11 / API 30: minSdk 26 means install/runtime compatibility is allowed. Android 11 foreground-service type requirements are relevant to camera/microphone; music playback is a declared mediaPlayback service. Test notification channel and lock-screen/media controls.
+- Android 12 / API 31 and 12L / API 32: because targetSdk is 36, app is subject to background-FGS-start restrictions on these OS versions. User-initiated playback from visible UI/notification/widget should be tested; invalid background starts can throw `ForegroundServiceStartNotAllowedException`. MusicService has a catch/log hook for this exception (around lines 1208–1217 and listener around 1248–1258); presence of a catch is not proof all call paths are safe.
+- Android 13 / API 33: POST_NOTIFICATIONS runtime permission applies to ordinary notifications; media-session notifications are exempt, but if denied they are not shown in the normal notification drawer in the same way. Test both granted and denied states, while confirming media playback still starts and controls work.
+- Android 14 / API 34: targetSdk 36 triggers typed-FGS requirements. Manifest has the mediaPlayback service type and specific permission. Validate runtime service promotion and notification behavior; missing type/permission can cause MissingForegroundServiceTypeException or SecurityException. Also separately inspect microphone FGS use paths; manifest declares microphone type permission and two microphone services.
+- Android 15 / API 35: targetSdk 36 triggers restrictions preventing mediaPlayback/dataSync FGS launches from BOOT_COMPLETED receivers. The playback service should start from user interaction; audit any boot receiver paths. dataSync FGS operations have a six-hour per-24-hour timeout for target 35+; this affects download/export services if they run as dataSync, not ordinary mediaPlayback. No evidence yet of a confirmed Android 15 playback incompatibility.
+- Current Media3 version is 1.7.1 (version catalog). AndroidX release notes say 1.7.1 is the same code as 1.6.1 (May 2025); current stable listed by AndroidX docs on this audit date is 1.11.1 (Nov 25, 2026). This is a dependency-age/maintenance flag, not proof that 1.7.1 causes the playback failure. Any upgrade needs compatibility review and API-level regression tests; no upgrade made.
+
+### Performance / buffer observations
+- MusicService DefaultLoadControl uses 360,000 ms min/max buffer, 150 ms startup threshold, 500 ms rebuffer threshold (MusicService around lines 2455–2460). Six minutes is a time target, not six minutes of preallocated RAM; actual memory depends on bitrate, allocator, source and buffering behavior. It can nevertheless increase sustained buffering/network/memory pressure and should be benchmarked on low-RAM arm64 devices, not changed by guess.
+- AudioTrack PCM buffer is configured around 750–1,200 ms (MusicService around lines 5931–5937); comments associate this with analysis/render allocation and GC resilience. Profile audio underruns, GC, memory, CPU and thermal behavior before altering.
+- Release build enables R8 minification and resource shrinking. Image-loading and Compose recomposition have not yet been profiled; no measured startup/jank/RAM numbers exist.
+
+### Proposed arm64-first test matrix (plan only; not run)
+- API 30 / Android 11, API 31 / Android 12, API 32 / Android 12L, API 33 / Android 13, API 34 / Android 14, API 35 / Android 15.
+- Prefer arm64-v8a physical devices for native ABI verification. Emulator images on available CI runners may be x86_64; these can validate OS behavior but do not substitute for arm64 native-device tests. Add at least one low-RAM arm64 physical device per relevant OS band / test-farm slot where available.
+- At every API: cold start/time-to-first-frame, local/downloaded audio, online audio, background/lock-screen playback, notification permission allow/deny, Bluetooth route, interruption/audio focus, process death/restart, queue transitions, repeated track skip, long playback, low-storage/network loss, and service restart.
+- Performance gates to define and measure: cold/warm startup p50/p95; tap-to-audio p50/p95; UI frame jank/slow frames; peak and steady-state PSS/RSS; Java/Kotlin/native heap; GC pause frequency; CPU/thermal/battery; audio underruns/rebuffer count; APK download/install size. Set numeric acceptance targets only after baseline measurements on representative budget devices.
+- Keep owner’s TECNO Spark 10C as one real-device validation sample, not the sole release gate.
+
+### Next steps
+1. Wait for owner screenshots / APK filename/source to identify the installed build; do not replace/uninstall it.
+2. Continue arm64-only read-only dependency/native/asset inventory and identify candidate optimization opportunities with evidence; no deletion without explicit approval.
+3. Inspect boot receiver and Media3 foreground-service start/resumption call paths for Android 12–15.
+4. Obtain full arm64 APK artifact inventory and profile startup, memory, Compose/image jank and playback buffer behavior.
+5. Propose an arm64-focused CI/test matrix separately; do not change workflows or ABI outputs until owner approval.
+6. Keep Issue #17 open permanently. This handoff update is on the existing `docs/agent-handoff` branch/PR #18, not merged to main.
