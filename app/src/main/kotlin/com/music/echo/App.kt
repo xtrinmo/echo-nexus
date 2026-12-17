@@ -361,19 +361,9 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
   @Volatile private var cachedCoilCacheSize: Int? = null
 
   override fun newImageLoader(context: PlatformContext): ImageLoader {
-    val cacheSize =
-      cachedCoilCacheSize
-        ?: runBlocking {
-          dataStore.data
-            .map {
-              (try {
-                it[MaxImageCacheSizeKey]
-              } catch (e: Exception) {
-                null
-              }) ?: 512
-            }
-            .first()
-        }
+    // Cache-size preference is prefetched asynchronously in onCreate; never block the
+    // ImageLoader factory (normally called from the UI thread) if that read is still pending.
+    val cacheSize = cachedCoilCacheSize ?: 512
     return ImageLoader.Builder(this)
       .apply {
         crossfade(true)
