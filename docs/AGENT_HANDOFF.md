@@ -8,9 +8,9 @@
 - **Agent/model:** ChatGPT / GPT-6
 - **Goal:** Establish a repo-grounded handoff, link it from README, and open a review PR.
 - **Base:** `main` at `3fbd82faaf6c8ede856e3090d4129d56ec830676`.
-- **Branch:** `docs/agent-handoff` (created from `main`).
+- **Branch:** `docs/agent-handoff` (created from `main`; PR #18 open).
 - **Local checkout:** `/root/echo-nexus-audit` was not available in this execution environment. No local working-tree status is claimed. Repository reads/writes were performed through GitHub.
-- **Evidence:** [HANDOFF Issue #17](https://github.com/xtrinmo/echo-nexus/issues/17). PR for this documentation task: pending at time this file was first written; record its URL in a follow-up update after PR creation.
+- **Evidence:** commit [`94c8e09`](https://github.com/xtrinmo/echo-nexus/commit/94c8e09e7a2e0163bf65c985165785c9e3c24b12); [PR #18](https://github.com/xtrinmo/echo-nexus/pull/18); [HANDOFF Issue #17](https://github.com/xtrinmo/echo-nexus/issues/17). PR: [#18](https://github.com/xtrinmo/echo-nexus/pull/18) (open; documentation-only).
 
 ## Project goal and origin
 
