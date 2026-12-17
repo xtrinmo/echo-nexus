@@ -340,3 +340,89 @@ Code evidence:
 - **Not proven:** full per-entry APK inventory for all FFmpeg/QuickJS/native libraries; Kuromoji callsite; every font's final APK inclusion; exact model-license provenance for final0/vocals_umxhq; measured device startup/RAM cost.
 - **Next:** proceed to Section B lifecycle audit; do not implement any A optimization without explicit approval.
 - **Issue #17 remains permanently open. PR #18 handoff branch remains unmerged; PR #21 duplicate remains open and contains a `Closes #17` body conflict. Future canonical handoff filename remains `docs/HANDOFF.md`; no duplicate consolidation or merge performed.
+
+
+## 2026-12-17 — Section B: Android 11–15 service lifecycle audit (read-only)
+
+### B.1 Every identified MusicService start/bind/promotion/resumption path
+
+1. Activity warm start: MainActivity.onCreate() calls startService(Intent(MusicService)) with the comment “pre-start MusicService for warmup” (MainActivity lines 400–406). This is a normal service start while the Activity is foreground, not a direct FGS start.
+2. Activity bind: MainActivity.onStart() calls bindService(..., BIND_AUTO_CREATE) (lines 330–349); onStop() unbinds (350–353). MusicService.onBind() returns the Media3 super binder or its MusicBinder (MusicService 6249). PlayerConnection is built from that binder.
+3. Media session / system controllers: manifest exports .playback.MusicService with MediaSessionService, MediaLibraryService, legacy MediaBrowserService and Vivo widget actions (manifest 499–508). Android System UI/lock screen, Wear, Android Auto and authorized controllers connect through the MediaLibrarySession. onGetSession() returns the initialized session (MusicService 6284–6285).
+4. Media3 foreground promotion: MusicService does not call startForeground() directly. It creates a low-importance notification channel and installs EchoNotificationProvider before creating the player/session (MusicService 1317–1365). The provider delegates to Media3's DefaultMediaNotificationProvider (EchoNotificationProvider 17–56). Media3 manages the media session FGS transition when playback becomes active. Exact timing is a runtime test item, not proven by source inspection alone.
+5. Physical media buttons: manifest registers EchoMediaButtonReceiver for android.intent.action.MEDIA_BUTTON (manifest 543–547). It starts foreground service only when MusicService.canHandleMediaButton() says service is running and queue is non-empty (receiver 14–29; MusicService 8740–8753). Otherwise it deliberately ignores the button to avoid a Media3 resumption request with no notification/FGS promotion.
+6. Android Auto: MediaLibraryService action + automotive metadata connect Auto. MediaLibrarySessionCallback.onPlaybackResumption() offers the saved queue only to verified automotive callers and only when AutoplayOnAutomotiveConnectKey is true; default is false. Non-Auto callers and Auto with the setting off receive a never-completing future (callback 448–482). This is deliberate “no unexpected auto-play”, but must be tested with Auto reconnect.
+7. Widget actions: MusicWidgetReceiver sends MusicService intents for play/pause/next/previous/etc. from widget clicks (receiver 50–80). It calls context.startService() on Android O+ rather than startForegroundService(), and silently swallows exceptions. Widget refresh/options callbacks only send a service intent if MusicService is already running (receiver 15–48). Cold-service widget taps are a high-value Android 12+ test.
+8. Bluetooth reconnect: MusicService registers an AudioDeviceCallback; on Bluetooth A2DP/SCO device add, it calls player.play() only if ResumeOnBluetoothConnectKey is true (default false) and the player is READY but paused (MusicService 1164–1205). It does not start MusicService from this callback; service must already exist.
+9. Headset / wired / Bluetooth disconnect: ExoPlayer is built with setHandleAudioBecomingNoisy(true) (MusicService 2472–2480). The service's runtime ACTION_AUDIO_BECOMING_NOISY receiver only records a diagnostic event (MusicService 515–530); ExoPlayer owns the pause behavior. Wired/BT disconnect should be tested; wired headset connect does not have an auto-resume path in the inspected callback.
+10. USB DAC: Bit-perfect USB DAC is opt-in (default false). When enabled, MusicService registers UsbDacManager; attach/detach and USB permission are handled by a runtime receiver. On detach, routing is flushed and playback is paused if bit-perfect mode is active (MusicService 316–323, 1444–1472; UsbDacManager 53–110, 160–178). This does not start MusicService.
+11. Notification actions: EchoNotificationProvider wraps Media3's default media notification; MediaLibrarySessionCallback exposes authorized commands for system notification/mini-player/lock screen/Wear/Android Auto (callback 250–315). These actions are session commands, not a separate app receiver/startService path.
+12. Download service: MusicService auto-download calls Media3 DownloadService.sendAddDownload(... ExoDownloadService, request, false) (MusicService 3677–3684). ExoDownloadService is a Media3 DownloadService, has a RESTART intent filter, and uses PlatformScheduler (manifest 513–519; ExoDownloadService 22–37).
+13. Audio export: AudioExportService.start() calls ContextCompat.startForegroundService() (AudioExportService 460–469); its manifest type is dataSync. It posts a foreground notification in onStartCommand (66–93).
+14. WorkManager: App disables the default WorkManager initializer and provides configuration (manifest 482–490; App.kt 58–75). App schedules NewEpisodesWorker every 6 hours (App.kt 118; NewEpisodesWorker 134–140); MainActivity schedules AiRecommendationWorker daily when enabled (MainActivity 480–497). UpdateDownloadWorker uses setForeground(ForegroundInfo(... DATA_SYNC)) (UpdateDownloadWorker 25–41); WorkManager's SystemForegroundService is declared dataSync (manifest 531–535).
+15. Task removal / stop: MusicService saves the queue, retains playback when configured and active, and otherwise stops foreground/removes notification/releases the session (MusicService 6251–6285). OnDestroy unregisters audio-device/USB callbacks, abandons focus and releases session/player.
+
+### B.2 ForegroundServiceStartNotAllowedException handling
+
+- Catch/log hooks exist in App.startForegroundService() (App.kt 66–78), MainActivity.startForegroundService() (MainActivity 381–395), and MusicService.startForegroundService() (MusicService 1208–1218). The MediaSessionService listener also logs and reports the exception (MusicService 1248–1260).
+- These are context-specific wrappers, not proof that every possible framework/library start path is intercepted. The MediaSessionService listener reports but does not retry/recover the playback request.
+- Widget code uses startService(), not FGS start, and silently catches any exception (MusicWidgetReceiver 50–80).
+- AudioExportService's helper invokes ContextCompat.startForegroundService but has no local catch at its start method (AudioExportService 460–469); whether an outer Context override catches it depends on the caller's Context.
+- UpdateDownloadWorker catches any exception from setForeground() and discards it (UpdateDownloadWorker 26–41). This is a proven observability gap: a failed foreground promotion can be hidden while the worker continues.
+- Conclusion: partially caught, not universally or transparently handled. No actual exception reproduction is established from source alone.
+
+### B.3 Android 11–15 risk table
+
+| OS | Risk / evidence | Severity | Proven vs hypothesis | Required test |
+|---|---|---|---|---|
+| Android 11 / API 30 | Service warm-start/bind, mediaPlayback FGS, low-importance channel and Media3 media notification; ExoPlayer noisy handling. Manifest has mediaPlayback permission/type (manifest 14–15, 499–508; MusicService 1317–1365, 2472–2480). | Low | Static declarations/paths proven; OEM-specific lockscreen behavior not tested. | Cold app start; online + local song; screen off; lockscreen play/pause/next; wired unplug and BT disconnect. |
+| Android 12 / 12L / API 31–32 | targetSdk 36 activates background FGS start restrictions. Risk paths: external MediaSession controller/Auto, headset media button, widget click, AudioExportService, downloads. ForegroundServiceStartNotAllowedException is caught only through several wrappers/listener, not globally. Widget uses startService and suppresses failures. | High | Platform restriction and source entrypoints proven; an actual failure on this app/device remains unproven. | With app backgrounded and process cold: tap widget Play; headset Play; reconnect Auto; tap in-app export; auto-download. Capture service start/FGS exception logs and whether notification/audio appears. |
+| Android 13 / API 33 | MainActivity requests POST_NOTIFICATIONS every onStart when permission is missing (MainActivity 333–345). Media-session notifications are exempt; ordinary download/export/update notifications are not. Denial should not block media-session playback but hides non-exempt notifications; FGS notices remain in Task Manager, not drawer. | Medium | Permission request code proven; exact OEM UI/permission state behavior requires test. | Fresh install: Allow, deny, relaunch after denial; verify media notification/lockscreen controls still work and download/export notifications behave as expected. |
+| Android 14 / API 34 | MusicService declares mediaPlayback type + permission. ExoDownloadService, AudioExportService and WorkManager SystemForegroundService declare dataSync; microphone services declare microphone. Media3 sets notification provider before player/session setup. Runtime promotion/type/permission must still be verified. | Medium | Manifest types/permissions proven; runtime promotion not measured. | Trigger each service from visible UI; verify correct type in dumpsys/logcat, no MissingForegroundServiceTypeException/SecurityException; separately test microphone widget/tile under while-in-use restrictions. |
+| Android 15 / API 35 | targetSdk 36 triggers BOOT_COMPLETED FGS restrictions and dataSync timeout. Source manifest has RECEIVE_BOOT_COMPLETED permission but no app-defined BOOT_COMPLETED receiver/filter. ExoDownloadService is dataSync with PlatformScheduler; AudioExportService is dataSync and implements onTimeout; WorkManager SystemForegroundService is dataSync; UpdateDownloadWorker's setForeground errors are swallowed. | High for long downloads/exports; low for boot playback | Source declarations and AudioExportService timeout handler proven; merged WorkManager manifest and inherited Media3 DownloadService timeout behavior unverified. No app-owned MusicService boot-start path found. | Cold boot/reschedule; verify no MusicService auto-start. On API35, force short dataSync timeout with compat flag for ExoDownloadService, AudioExportService and UpdateDownloadWorker; ensure each cancels/stops cleanly and next job can start. |
+| Android 16 / API 36 (future coverage) | Android 16 job quotas affect WorkManager/JobScheduler/DownloadManager jobs, including ExoDownloadService PlatformScheduler and periodic workers. Target-36-only changes include fixed-rate missed-task coalescing and large-screen orientation/resizability behavior; no scheduleAtFixedRate or fixed-orientation manifest path identified. | Medium for background jobs on API36; not applicable to API30–35 | Platform behavior documented; app-specific impact unmeasured. | Add API36 smoke: WorkManager periodic work after backgrounding, DownloadService scheduler, Android Auto/BT, and large-screen resizing if supported. |
+
+### B.4 Audio focus, noisy route, Bluetooth and USB
+
+- Player audio attributes use USAGE_MEDIA/CONTENT_TYPE_MUSIC with ExoPlayer's automatic audio-focus handling disabled (MusicService 2472–2487). MusicService manually requests AUDIOFOCUS_GAIN after player enters BUFFERING/READY with playWhenReady (onEvents around 4470–4480).
+- AudioFocusRequest accepts delayed focus gain. Focus LOSS and LOSS_TRANSIENT pause; LOSS_TRANSIENT_CAN_DUCK reduces volume to 20%; GAIN restores volume and may resume playback after 300 ms if it was playing (MusicService 2499–2586).
+- ExoPlayer handles AUDIO_BECOMING_NOISY because setHandleAudioBecomingNoisy(true) is enabled. The service receiver logs the event only.
+- Bluetooth codec telemetry is in BluetoothAudioTracker; playback resume is a separate optional MusicService preference. BT disconnect and wired unplug should be tested as route/noisy events.
+- USB DAC is an explicit optional path; detach callback pauses in bit-perfect mode and stream/routing is flushed. It is not the normal phone-speaker path.
+
+### B.5 BOOT_COMPLETED, exact alarms, jobs and Android 16 target implications
+
+- Source manifest declares RECEIVE_BOOT_COMPLETED (line 12) but has no app-owned receiver with a BOOT_COMPLETED intent filter. WorkManager's dependency may merge its own reschedule receiver; merged manifest was not available in this read-only source pass. No MusicService boot-start callsite was found.
+- No SCHEDULE_EXACT_ALARM / USE_EXACT_ALARM permission or AlarmManager exact-alarm call was found in inspected source. Scheduling found is WorkManager periodic work and Media3 PlatformScheduler/JobScheduler.
+- Android 15 target-35+ changes apply on API35 because app target is 36: dataSync/mediaProcessing FGS timeouts and BOOT_COMPLETED restrictions. The six-hour dataSync quota is shared by the app's dataSync FGS services; AudioExportService currently uses dataSync even though it transcodes audio. Its onTimeout handler is present. Consider whether export should use Android 15's mediaProcessing type (separate quota and matching permission) in a future approved change; do not change now.
+- Android 16-only changes do not backport to Android 11–15 just because targetSdk is 36. On API30–35, the target thresholds introduced by Android 12, 13, 14 and 15 apply. On API36 devices, Android 16 job runtime quotas affect WorkManager/JobScheduler/DownloadManager jobs even when associated with an FGS; this matters to NewEpisodesWorker, AiRecommendationWorker and ExoDownloadService scheduling. Target-36-specific fixed-rate scheduling changes were not matched to an app callsite. Large-screen orientation/resizability and MediaStore version changes need separate API36 testing if the app uses those paths.
+
+Official platform references:
+- Android 12 background FGS restrictions: https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start
+- Android 13 notification permission/media-session exemption: https://developer.android.com/develop/ui/compose/notifications/notification-permission
+- Android 14 FGS type/permission requirements: https://developer.android.com/about/versions/14/changes/fgs-types-required
+- Android 15 FGS timeout/BOOT restrictions: https://developer.android.com/develop/background-work/services/fgs/timeout and https://developer.android.com/about/versions/15/behavior-changes-15
+- Android 16 FGS/job quota changes: https://developer.android.com/develop/background-work/services/fgs/changes and https://developer.android.com/about/versions/16/behavior-changes-16
+
+### B.6 Proven bugs vs unproven risks
+
+Proven source-level weaknesses (not yet reproduced as user-visible failures):
+- Widget cold-start uses startService() and suppresses all exceptions without logging.
+- UpdateDownloadWorker silently discards setForeground() exceptions.
+- MainActivity retries the POST_NOTIFICATIONS request whenever onStart runs and permission remains denied.
+- AudioExportService uses dataSync for an operation that includes FFmpeg transcoding; Android 15 offers mediaProcessing for that class of workload.
+- MusicService is prestarted during Activity onCreate, and the same onCreate path attempts neural model loading (see Section A). This is a confirmed startup-work path, not a measured jank cause.
+
+Theoretical/platform risks requiring tests:
+- Android 12+ background FGS rejection from external controller/widget/download/export entrypoints.
+- Android 15 six-hour dataSync quota and inherited Media3/WorkManager timeout handling.
+- OEM-specific Bluetooth/wired headset noisy behavior and Android Auto reconnect.
+- Android 16 JobScheduler quota effect on background periodic/download jobs.
+- No confirmed Android 11–15 playback FGS regression or BOOT_COMPLETED service-start bug is established.
+
+### Section B status
+- Findings: service is warm-started and bound from MainActivity; Media3 owns playback FGS promotion; Auto-only resumption; media-button guard; widget cold-start risk; Bluetooth/USB/audio-focus behavior traced; download/export/WorkManager dataSync paths identified.
+- Proven: manifest service types/permissions, identified callsites, permission request path, notification setup, noisy handling, focus policy, AudioExportService timeout handler, WorkManager/PlatformScheduler use, no app-owned BOOT_COMPLETED receiver in source manifest.
+- Unverified: actual runtime promotion timing, all merged WorkManager receivers, inherited Media3 DownloadService timeout handling, OEM behavior and Android 12/15 exceptions on real devices.
+- Next: Section C diagnostics/logging and one-session phone reproduction preparation. No service lifecycle code changes made.
+- Issue #17 remains permanently open. PR #18 handoff branch remains unmerged; PR #21 duplicate remains open and still has a Closes #17 conflict.
