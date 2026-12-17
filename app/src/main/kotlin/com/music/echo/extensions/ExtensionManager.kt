@@ -339,13 +339,18 @@ constructor(
 
           override fun onResponse(call: Call, response: Response) {
             val result =
-              response.use {
-                AddonHttpResponse(
-                  code = it.code,
-                  message = it.message,
-                  isSuccessful = it.isSuccessful,
-                  body = it.body?.string(),
-                )
+              try {
+                response.use {
+                  AddonHttpResponse(
+                    code = it.code,
+                    message = it.message,
+                    isSuccessful = it.isSuccessful,
+                    body = it.body?.string(),
+                  )
+                }
+              } catch (e: Exception) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+                return
               }
             if (continuation.isActive) continuation.resume(result)
           }
