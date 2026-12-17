@@ -1,16 +1,16 @@
 #!/bin/sh
 set -eu
 
-APK_COUNT="$(find dist -type f -name '*universal*foss*release*.apk' -print | wc -l | tr -d '[:space:]')"
+APK_COUNT="$(find dist -type f -name '*arm64*foss*release*.apk' -print | wc -l | tr -d '[:space:]')"
 if [ "$APK_COUNT" -ne 1 ]; then
-  echo "FAIL: expected exactly one universal FOSS release APK; found $APK_COUNT"
+  echo "FAIL: expected exactly one arm64 FOSS release APK; found $APK_COUNT"
   find dist -type f -name '*.apk' -print
   exit 1
 fi
 
-APK="$(find dist -type f -name '*universal*foss*release*.apk' -print | sed -n '1p')"
+APK="$(find dist -type f -name '*arm64*foss*release*.apk' -print | sed -n '1p')"
 if [ -z "$APK" ]; then
-  echo "FAIL: universal FOSS release APK path is empty"
+  echo "FAIL: arm64 FOSS release APK path is empty"
   exit 1
 fi
 
@@ -35,4 +35,4 @@ if grep -q "FATAL EXCEPTION" runtime-smoke-logcat.txt; then
   exit 1
 fi
 
-echo "PASS: universal APK installed; MainActivity launched; process $PID remained alive for 20 seconds; no fatal AndroidRuntime exception."
+echo "PASS: arm64 Lite APK installed; MainActivity launched; process $PID remained alive for 20 seconds; no fatal AndroidRuntime exception."
