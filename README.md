@@ -1,131 +1,138 @@
+<div align="center">
+
 # Echo Nexus
 
-**An independent, community-built successor of Echo Music.**
+**A community-built Android music player, evolving from Echo Music.**
 
-Echo Nexus carries forward everything that made Echo Music great — a beautiful Material You /
-Apple-inspired interface, unlimited ad-free streaming, synced lyrics, and deep customization —
-and rebuilds the most fragile parts of the playback hot-path in **Rust** for reliability and speed.
+Playback · Discovery · Lyrics · Offline listening · A Rust-powered audio core
 
-> Fork base: **Echo Music `v1.4.12` (173)** — the latest upstream release. Nothing removed; everything refined.
-> Build: cloud-built via **GitHub Actions** so you never need a 16&nbsp;GB workstation to compile it.
+[![Android CI](https://github.com/xtrinmo/echo-nexus/actions/workflows/android-build.yml/badge.svg?branch=main)](https://github.com/xtrinmo/echo-nexus/actions/workflows/android-build.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/oreo)
 
----
+[**Download builds**](https://github.com/xtrinmo/echo-nexus/actions/workflows/android-build.yml) · [**Report a bug**](https://github.com/xtrinmo/echo-nexus/issues/new/choose) · [**Contribute**](CONTRIBUTING.md)
 
-## Why a successor?
-
-Echo Music is excellent, but a few hot paths caused real-world pain:
-
-| Pain | Echo Nexus fix |
-|------|----------------|
-| `0:00` / `403` playback (WebView PoToken + ExoPlayer prepare chain) | Rust **resolver** (JioSaavn 320k DES → InnerTube VISIONOS / ANDROID_VR 1.65 direct URLs) — **no WebView, no PoToken** |
-| Cache / download stalls | Rust **cache** — real files, Range-resume, LRU 2 GB, dual-quality 96k→320k background upgrade |
-| Queue lag / OOM | Rust **queue** engine — shuffle/repeat/history, Smart Skip |
-| Lyrics drift | Rust **lyrics** — LRCLib staged fallback + word-level timing |
-| Recommendations feel static | Rust **brain** — affinity, AI DJ, Offline Mix, Smart Skip |
-
-Everything else that already works (Compose UI, C++ DSP, FFmpeg export, ONNX audio models,
-QuickJS, Media3, Room, Coil, Ktor) is **kept and polished**, not thrown away.
+</div>
 
 ---
+
+## About
+
+Echo Nexus is an independent, community-driven continuation of the Echo Music codebase. It retains the Android/Jetpack Compose application foundation while developing native Rust components for performance-sensitive playback work.
+
+The project direction is:
+
+> **Effortless on the surface. Extraordinary underneath.**
+
+This repository is actively evolving. Feature availability, provider behavior, and platform compatibility can vary by build; items described below are project capabilities or areas of development, not a guarantee that every integration is production-ready.
 
 ## Screenshots
 
-| Home | Player | Lyrics |
-|------|--------|--------|
-| ![Home](Screenshots/Home.png) | ![Player](Screenshots/library.png) | ![Lyrics](Screenshots/lyrics.png) |
+| Home | Player / Library | Lyrics |
+|:---:|:---:|:---:|
+| ![Home screen](Screenshots/Home.png) | ![Player and library](Screenshots/library.png) | ![Lyrics screen](Screenshots/lyrics.png) |
 
-| Search | Apple-style | Material You |
-|--------|-------------|--------------|
-| ![Search](Screenshots/search%20page.png) | ![Apple](Screenshots/Apple%20inspired%20music%20page.png) | ![Material](Screenshots/Material%20you%20music%20page.png) |
+| Search | Apple-inspired theme | Material You theme |
+|:---:|:---:|:---:|
+| ![Search screen](Screenshots/search%20page.png) | ![Apple-inspired screen](Screenshots/Apple%20inspired%20music%20page.png) | ![Material You screen](Screenshots/Material%20you%20music%20page.png) |
 
----
+## Project areas
 
-## Features
+- **Playback:** Media3 / ExoPlayer integration and playback reliability work.
+- **Discovery:** YouTube Music and other provider integrations, subject to provider availability and policy.
+- **Lyrics:** LRCLib and additional lyric-provider integrations, including timed lyrics.
+- **Offline:** Download and cache infrastructure with resume-oriented work.
+- **Audio:** Equalizer, effects, DSP, and native audio components.
+- **Personalization:** Queue behavior, recommendations, listening history, and customization.
+- **Community:** Listen-together and account/service integrations under active development.
 
-- **Unlimited streaming** — YouTube Music + JioSaavn 320 kbps + optional FLAC lossless, with automatic failover.
-- **Synced lyrics** — LRCLib + multiple providers, word timing, tap-to-seek, translation.
-- **Echo Find** — identify unknown music by mic fingerprint or a lyric line.
-- **Video as music** — play YouTube video audio, toggle/hide video, SponsorBlock skip.
-- **Podcasts** — PodcastIndex + iTunes + RSS, incl. Bangla shows and live FM.
-- **Echo Brain** — offline taste engine, AI DJ, Made-For-You mixes, Smart Skip.
-- **Downloads & offline** — real files with resume, background quality upgrade.
-- **Audio lab** — 10-band EQ, reverb presets, crossfade, gapless, speed/pitch.
-- **Listen Together / Echo Connect** — LAN synced party listening.
-- **Widgets, Android Auto, Spotify import, Last.fm & Discord RPC.**
-- **Data Saver, Odesli share links, karaoke scoring, Playlist DNA.**
+## Download and install
 
----
+1. Open [**Android CI → latest successful run**](https://github.com/xtrinmo/echo-nexus/actions/workflows/android-build.yml).
+2. Open the run's **Artifacts** section and download **Echo-Nexus-APKs**.
+3. Extract the ZIP and choose an APK:
 
-## Download
+| APK variant | Intended device |
+|---|---|
+| `app-arm64-foss-release.apk` | Most modern ARM64 Android phones |
+| `app-armeabi-foss-release.apk` | 32-bit ARM devices |
+| `app-x86_64-foss-release.apk` | x86_64 Android devices / emulators |
+| `app-universal-foss-release.apk` | Broadest ABI coverage; larger download |
 
-Grab the latest APK from **Actions → Android CI → latest run → Artifacts**
-(`Echo-Nexus-Universal-APK`), or from **Releases**.
+4. On your phone, allow your browser or file manager to install apps from that source, then open the APK.
 
-- `minSdk 26` (Android 8+) · `targetSdk 36` · `arm64-v8a` recommended
-- Debug builds are signed with the standard Android debug key (installable, not for store distribution).
+**Important build notes**
+- Minimum Android version: **Android 8.0 (API 26)**.
+- The current CI fallback APKs are **debug-key signed** when no release keystore is configured. They are suitable for testing, not Play Store distribution.
+- A successful build/signature check does not by itself prove that the app launches on every physical device. Emulator smoke testing is being added; real-device verification is still a separate step.
+- If Android reports that the app conflicts with an existing Echo Music installation, uninstalling the existing app may be necessary. Back up any data you need first.
 
----
+## Build from source
 
-## Build it yourself
+### GitHub Actions (recommended)
 
-**Cloud (recommended, no local SDK needed):** push to `main` — GitHub Actions builds the APK on an
-Ubuntu runner (JDK 21, SDK 37, NDK 28.2). Artifacts are uploaded automatically. Manual trigger:
-Actions → *Android CI* → **Run workflow**.
+Fork or clone the repository, push a branch, and open a pull request targeting `main`. The Android CI workflow builds native Rust libraries, runs required unit tests, assembles the APK variants, and audits APK signatures, ABI directories, and required JNI libraries.
 
-**Local:**
+The workflow can also be started manually from **Actions → Android CI → Run workflow**.
+
+### Local build
+
+Requirements:
+- JDK **21**
+- Android SDK with **compileSdk 37**
+- Android NDK **28.2.13676358**
+- Rust toolchain with Android targets (the CI script installs these)
+
 ```bash
-git clone https://github.com/xtrinmo/echo-nexus
+git clone https://github.com/xtrinmo/echo-nexus.git
 cd echo-nexus
-echo "sdk.dir=/path/to/Android/Sdk" > local.properties   # SDK 37 + NDK 28.2.13676358
-./gradlew assembleArm64FossDebug     # or assembleUniversalFossDebug
+
+# Create local.properties with your Android SDK location:
+echo "sdk.dir=/path/to/Android/Sdk" > local.properties
+
+chmod +x gradlew
+./gradlew assembleArm64FossDebug
+# Or build the universal debug variant:
+./gradlew assembleUniversalFossDebug
 ```
 
-You need JDK 21, Android SDK **compileSdk 37**, and **NDK 28.2.13676358**. A machine with ≥8 GB RAM
-and ≥10 GB free disk is advised for a full release build.
+A full release build is resource-intensive; allow several GB of free memory and disk space.
 
----
+## Technology
 
-## Tech stack
+| Layer | Stack |
+|---|---|
+| Android build | AGP 9.0.0 · Gradle 9.9.x · JDK 21 |
+| UI | Kotlin 2.5.0 · Jetpack Compose 1.10.2 · Material 3 |
+| Playback | AndroidX Media3 / ExoPlayer |
+| Native | Rust · JNI · C++ audio DSP |
+| Data | Room · Kotlin serialization |
+| Networking | Ktor · OkHttp |
+| Dependency injection | Hilt |
 
-Versions verified from `gradle/libs.versions.toml` (build green on CI, run `49720123068`).
+Versions are maintained in [`gradle/libs.versions.toml`](gradle/libs.versions.toml).
 
-| Layer | Technology |
-|-------|-----------|
-| Build | **AGP 9.0.0**, Gradle 9.9.x, KSP 2.3.13, JDK 21 |
-| UI | **Kotlin 2.5.0**, Jetpack **Compose 1.10.2**, Material 3 (Material You), Activity 1.12.3, Lifecycle 2.10.0 |
-| Playback | **Media3 / ExoPlayer 1.7.1** + Rust AAudio hot-path |
-| Hot-path | **Rust** crates: `echo-resolver`, `echo-cache`, `echo-core` (queue), `echo-lyrics`, `echo-brain`, `echo-audio`, `echo-db`, `echo-connect` |
-| Audio DSP | **C++** (`echo_dsp`) biquad / reverb / duck |
-| Media | **ffmpeg-kit 6.0-2** (MP3/ID3 export), **ONNX Runtime** (beat/VAD), **QuickJS** |
-| Data | **Room 2.8.5** (schema v52, 22 entities) + Rust JSON store |
-| Network | **Ktor 3.6.1** / OkHttp, **NewPipeExtractor v0.27.1** |
-| Images | **Coil 3.3.0** |
-| DI | **Hilt 2.60.1** |
+## Verification status
 
----
+- [x] CI builds the four FOSS ABI APK variants.
+- [x] APK audit checks count, SHA-256, Android signatures, ABI directories, and required JNI libraries.
+- [x] Latest completed PR verification: **225 unit tests passed** ([workflow evidence](https://github.com/xtrinmo/echo-nexus/actions/runs/49793075792)).
+- [ ] Android emulator install-and-launch smoke test (being added in this PR).
+- [ ] Physical-device install and first-launch verification across supported devices.
+- [ ] R8 / Kotlin metadata compatibility follow-up: [Issue #15](https://github.com/xtrinmo/echo-nexus/issues/15).
 
-## Status & roadmap
+We report build, emulator, and physical-device results separately; one does not imply the others.
 
-- [x] Base forked from Echo Music **v1.4.12** (latest upstream)
-- [x] Cloud CI build (GitHub Actions) produces an installable APK
-- [x] Rust resolver / cache / queue / lyrics / brain crates: `cargo test` green (50 tests)
-- [ ] Rust hot-path JNI wiring into the Kotlin service (in progress)
-- [ ] arm64/universal release signing + GitHub Releases
+## Contributing
 
----
+Bug reports, reproducible crash logs, documentation improvements, and code contributions are welcome.
 
-## Community & contributing
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+- Use [GitHub Issues](https://github.com/xtrinmo/echo-nexus/issues) for bugs and feature proposals.
+- Include device model, Android version, APK variant, and relevant logcat output for installation or launch failures.
 
-Echo Nexus is an **independent community project** and a spiritual successor to Echo Music.
-All credit for the original architecture, design, and features belongs to the **Echo Music** authors.
-Contributions, bug reports, and ideas are welcome — open an issue or a PR.
+## License and credits
 
-## License
+This repository contains the [GNU General Public License v3.0](LICENSE). Check individual third-party components and upstream notices for their respective license terms.
 
-Inherits the same license as the upstream **Echo Music** project (see [LICENSE](LICENSE)).
-
-## Credits
-
-- **Echo Music** team — original app and design
-- **NewPipe / BravePipe**, **Media3**, **Jetpack Compose**, **Rust** and the whole open-source ecosystem
-- Everyone in the community who keeps ad-free music alive
+Echo Music's original authors deserve credit for the upstream application, architecture, and design. Echo Nexus is an independent community project and is not an official Echo Music release.

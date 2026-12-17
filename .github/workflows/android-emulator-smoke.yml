@@ -1,0 +1,68 @@
+name: Android Emulator Smoke (Existing APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Successful Android CI run ID containing the Echo-Nexus-APKs artifact"
+        required: true
+        type: string
+        default: "49937740334"
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  emulator-smoke:
+    name: Install and launch previously built universal APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v7
+
+    - name: Download APK artifact from selected run (no build)
+      uses: actions/download-artifact@v7
+      with:
+        name: Echo-Nexus-APKs
+        repository: ${{ github.repository }}
+        run-id: ${{ inputs.run_id }}
+        github-token: ${{ github.token }}
+        path: dist
+
+    - name: Enable KVM group permissions
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+
+    - name: Verify KVM device availability
+      shell: bash
+      run: |
+        set -euo pipefail
+        id
+        ls -l /dev/kvm
+        test -e /dev/kvm
+        test -r /dev/kvm
+        test -w /dev/kvm
+        echo "PASS: /dev/kvm exists and is readable/writable."
+
+    - name: Install and launch on Android 15 emulator
+      uses: reactivecircus/android-emulator-runner@v2
+      with:
+        api-level: 35
+        target: google_apis
+        arch: x86_64
+        profile: pixel_2
+        disable-animations: true
+        script: sh scripts/android-emulator-smoke.sh
+
+    - name: Preserve emulator runtime log
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: Echo-Nexus-Emulator-Smoke-Log
+        path: runtime-smoke-logcat.txt
+        if-no-files-found: ignore
+        retention-days: 14

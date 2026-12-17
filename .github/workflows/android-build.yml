@@ -284,6 +284,57 @@ jobs:
         name: Echo-Nexus-APKs
         path: app/build/outputs/apk/**/*.apk
 
+
+  runtime-smoke:
+    name: Install and launch universal APK on Android emulator
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v7
+
+    - name: Download verified APKs
+      uses: actions/download-artifact@v7
+      with:
+        name: Echo-Nexus-APKs
+        path: dist
+
+    - name: Enable KVM group permissions
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+
+    - name: Verify KVM device availability
+      run: |
+        set -euo pipefail
+        echo "Runner identity and groups:"
+        id
+        echo "KVM device:"
+        ls -l /dev/kvm
+        test -e /dev/kvm
+        test -r /dev/kvm
+        test -w /dev/kvm
+        echo "PASS: /dev/kvm exists and is readable/writable by the runner."
+    - name: Install and launch on Android 15 emulator
+      uses: reactivecircus/android-emulator-runner@v2
+      with:
+        api-level: 35
+        target: google_apis
+        arch: x86_64
+        profile: pixel_2
+        disable-animations: true
+        script: sh scripts/android-emulator-smoke.sh
+    - name: Preserve emulator runtime log
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: Echo-Nexus-Emulator-Smoke-Log
+        path: runtime-smoke-logcat.txt
+        if-no-files-found: ignore
+        retention-days: 14
+
   release:
     name: Publish Release
     needs: build
@@ -298,28 +349,106 @@ jobs:
         name: Echo-Nexus-APKs
         path: dist
 
-    - name: Create or update GitHub Release
+    - name: Generate verified release notes and publish four APK assets
       env:
         GH_TOKEN: ${{ github.token }}
+        RELEASE_KEYSTORE_CONFIGURED: ${{ secrets.KEYSTORE_BASE64 != '' }}
+      shell: bash
       run: |
+        set -euo pipefail
         TAG="nexus-latest"
-        gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+        mapfile -t APK_FILES < <(find dist -type f -name '*.apk' -print | sort)
+        if [ "${#APK_FILES[@]}" -ne 4 ]; then
+          echo "FAIL: expected exactly four audited APKs from Echo-Nexus-APKs; found ${#APK_FILES[@]}"
+          printf '%s\\n' "${APK_FILES[@]}"
+          exit 1
+        fi
+
+        declare -A LABEL=(
+          [arm64]="arm64-v8a"
+          [armeabi]="armeabi-v7a"
+          [x86_64]="x86_64"
+          [universal]="universal"
+        )
+        declare -A DEVICE=(
+          [arm64]="Modern 64-bit ARM Android phones/tablets"
+          [armeabi]="Older 32-bit ARM Android devices"
+          [x86_64]="x86_64 Android emulators and compatible ChromeOS devices"
+          [universal]="Most Android devices; largest download, use if unsure"
+        )
+        declare -A SEEN=()
+        NOTES="$(mktemp)"
+        trap 'rm -f "$NOTES"' EXIT
+
+        {
+          echo "# Echo Nexus — latest verified build"
+          echo
+          echo "- **Source commit:** [${GITHUB_SHA}](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})"
+          echo "- **Build:** GitHub Actions run [${GITHUB_RUN_ID}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+          echo "- **Verification:** release job only runs after the build job succeeds, including the exact-four-APK, ABI/native-library and Android signature audit."
+          echo
+          if [ "$RELEASE_KEYSTORE_CONFIGURED" = "true" ]; then
+            echo "> **Signing:** configured release keystore was used. Verify the certificate fingerprint against the project's trusted release-key record before installing/upgrading."
+          else
+            echo "> **WARNING — DEBUG-SIGNED:** no `KEYSTORE_BASE64` release keystore secret was configured. These APKs are CI debug-signed, not production/release-key signed. They may not update an installation signed with a different key. Back up app data before uninstalling any conflicting installation."
+          fi
+          echo
+          echo "## APK downloads"
+          echo
+          echo "| Asset | Device target | Size | SHA-256 |"
+          echo "|---|---|---:|---|"
+        } > "$NOTES"
+
+        if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --title "Echo Nexus — latest build" \
-            --notes "Automated cloud build from main (${GITHUB_SHA}). Pick the APK for your device; if unsure use universal." \
-            --latest
-        declare -A LABEL=( [arm64]="arm64-v8a" [armeabi]="armeabi-v7a" [x86_64]="x86_64" [universal]="universal" )
-        find dist -name '*.apk' -print0 | while IFS= read -r -d '' f; do
-          base=$(basename "$f")
-          key="universal"
+            --title "Echo Nexus — latest verified build" \
+            --notes "Preparing release notes from the successful APK audit." --latest
+        fi
+
+        for apk in "${APK_FILES[@]}"; do
+          base="$(basename "$apk")"
+          key=""
           case "$base" in
             *arm64*) key="arm64" ;;
             *armeabi*) key="armeabi" ;;
             *x86_64*) key="x86_64" ;;
             *universal*) key="universal" ;;
+            *) echo "FAIL: cannot classify APK filename: $base"; exit 1 ;;
           esac
-          out="EchoNexus-${LABEL[$key]}.apk"
-          cp "$f" "$out"
-          echo "Uploading $out ($(du -h "$f" | cut -f1))"
-          gh release upload "$TAG" "$out" --repo "$GITHUB_REPOSITORY" --clobber
+          if [ -n "${SEEN[$key]:-}" ]; then
+            echo "FAIL: duplicate APK variant: $key"
+            exit 1
+          fi
+          SEEN[$key]=1
+          asset="EchoNexus-${LABEL[$key]}.apk"
+          cp "$apk" "$asset"
+          bytes="$(stat -c '%s' "$asset")"
+          human="$(du -h "$asset" | cut -f1)"
+          digest="$(sha256sum "$asset" | awk '{print $1}')"
+          echo "| [${asset}](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${asset}) | ${DEVICE[$key]} | ${human} (${bytes} bytes) | $digest |" >> "$NOTES"
+          echo "Uploading $asset — $human — SHA-256 $digest"
+          gh release upload "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --clobber
         done
+
+        for key in arm64 armeabi x86_64 universal; do
+          if [ -z "${SEEN[$key]:-}" ]; then
+            echo "FAIL: required APK variant missing: $key"
+            exit 1
+          fi
+        done
+
+        {
+          echo
+          echo "## Installation guidance"
+          echo
+          echo "- Choose **arm64-v8a** for most modern Android phones."
+          echo "- Choose **armeabi-v7a** only for older 32-bit ARM devices."
+          echo "- Choose **x86_64** for x86_64 emulators/compatible ChromeOS devices."
+          echo "- Choose **universal** if unsure; it supports the broadest ABI range but is the largest download."
+          echo
+          echo "All four files are separate APK assets; no ZIP bundle is required."
+        } >> "$NOTES"
+
+        gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+          --title "Echo Nexus — latest verified build" \
+          --notes-file "$NOTES" --latest
