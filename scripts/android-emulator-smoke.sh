@@ -1,16 +1,16 @@
 #!/bin/sh
 set -eu
 
-APK_COUNT="$(find dist -type f -name '*arm64*foss*release*.apk' -print | wc -l | tr -d '[:space:]')"
+APK_COUNT="$(find dist -type f -name '*arm64*lite*release*.apk' -print | wc -l | tr -d '[:space:]')"
 if [ "$APK_COUNT" -ne 1 ]; then
-  echo "FAIL: expected exactly one arm64 FOSS release APK; found $APK_COUNT"
+  echo "FAIL: expected exactly one arm64 Lite release APK; found $APK_COUNT"
   find dist -type f -name '*.apk' -print
   exit 1
 fi
 
-APK="$(find dist -type f -name '*arm64*foss*release*.apk' -print | sed -n '1p')"
+APK="$(find dist -type f -name '*arm64*lite*release*.apk' -print | sed -n '1p')"
 if [ -z "$APK" ]; then
-  echo "FAIL: arm64 FOSS release APK path is empty"
+  echo "FAIL: arm64 Lite release APK path is empty"
   exit 1
 fi
 
