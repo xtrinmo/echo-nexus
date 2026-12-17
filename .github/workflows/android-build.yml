@@ -230,7 +230,7 @@ jobs:
   runtime-smoke:
     name: Install and launch arm64 Lite APK on Android emulator
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
     - name: Checkout Repository
