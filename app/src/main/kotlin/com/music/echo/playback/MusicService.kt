@@ -5667,38 +5667,46 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                 ?: queueMeta?.duration?.takeIf { it > 0 }?.times(1000L)
                 ?: trackedDurationMs.takeIf { trackedMediaItem?.mediaId == mediaId && it > 0 }
 
+            val addonResolutionStartedAt = android.os.SystemClock.elapsedRealtime()
             val extStream =
               if (canUseAddon && hasEnabledAddons) {
-                (if (extensionManager.hasEnabledAddons()) {
-                  extensionManager.resolveStream(
-                    knownTitle,
-                    knownArtist,
-                    knownDuration,
-                    mediaId,
-                    dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                val resolved =
+                  com.music.echo.extensions.resolveAddonWithinTimeout {
+                    if (extensionManager.hasEnabledAddons()) {
+                      extensionManager.resolveStream(
+                        knownTitle,
+                        knownArtist,
+                        knownDuration,
+                        mediaId,
+                        dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                      )
+                    } else {
+                      null
+                    }
+                  }
+                val elapsedMs =
+                  android.os.SystemClock.elapsedRealtime() - addonResolutionStartedAt
+                if (resolved == null) {
+                  android.util.Log.i(
+                    "PlaybackTrace",
+                    "source=addon result=miss_or_timeout elapsedMs=$elapsedMs fallback=youtube",
                   )
-                } else null)
-                  ?: ExtraAudioSources.resolveAsAddonStream(
-                    title = knownTitle,
-                    artist = knownArtist,
-                    durationMs = knownDuration,
-                    enableMonochrome = dataStore.get(MonochromeSourceEnabledKey, false),
-                    enableJioSaavn = dataStore.get(JioSaavnSourceEnabledKey, false),
+                } else {
+                  android.util.Log.i(
+                    "PlaybackTrace",
+                    "source=addon result=selected path=external elapsedMs=$elapsedMs",
                   )
+                }
+                resolved
               } else null
             if (extStream == null && canUseAddon && hasEnabledAddons && extensionManager.isPacing()) {
-              // The add-on host answered "too many requests": this song plays from YouTube now,
-              // and skips the addon for a while, instead of failing its playback.
               markAddonFailed(mediaId, paced = true)
               android.util.Log.i(
-                "ExtensionManager",
-                "Add-on lookup for $mediaId hit host pacing: playing it from YouTube",
+                "PlaybackTrace",
+                "source=addon result=paced fallback=youtube",
               )
             }
-            Timber.tag("MusicService")
-              .e(
-                "ADDON STREAM RESULT: url=${extStream?.url} format=${extStream?.format} quality=${extStream?.quality} audioQuality=${extStream?.audioQuality}",
-              )
+            Timber.tag("MusicService").d("Add-on stream result present=${extStream != null}")
             if (extStream != null) {
               isAddonStream = true
               val flac = extStream.format.contains("flac", ignoreCase = true)
