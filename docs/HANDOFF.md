@@ -184,3 +184,11 @@ GitHub Actions → Android CI run → **Artifacts** section → download **Echo-
 - On the consolidated delivery branch, moved the Android `plugins {}` block directly after imports in `app/build.gradle.kts`, before `echoLite` and local-properties initialization. This restores Gradle's required plugins-block ordering. Existing dependency, signing and secret configuration was not changed.
 - Fix commit: `c482b36c0e7221123a8ac430945c9b5bb2284a6c`.
 - Current status remains unverified until Android CI is manually dispatched or a run is otherwise observed. No APK, hash, size, emulator or physical playback pass is claimed.
+
+## 2026-12-18 — Run #90 failure and correction
+
+- Android CI run [#90](https://github.com/xtrinmo/echo-nexus/actions/runs/50181675418) completed **failed**. Rust JNI build and native artifact upload succeeded; required Gradle test/build stage failed during Kotlin DSL script compilation before tests actually ran or APK packaging began.
+- Exact failure: `app/build.gradle.kts:228` called `sourceSets.getByName("main").assets.exclude("**/*.onnx")`; Android's assets source-set receiver has no such `exclude` overload, so Gradle reported a receiver type mismatch. This was a build-script compile error, not a unit-test assertion or playback failure.
+- Current delivery branch removes that invalid app-level assets exclusion. The two orphan app assets are deleted from source, and the playback module scopes its assets by source set: FOSS/GMS include `src/main/assets`; Lite has an empty asset source set. This is the correct Lite exclusion boundary and avoids the invalid API call.
+- The current workflow still builds one arm64 Lite APK, verifies ABI/signature/package/no ONNX runtime or model assets, uploads `Echo-Nexus-Arm64-Lite-APK`, then runs Android 15 ARM64 emulator install/launch smoke. No APK is available from Run #90; no test, APK, signature, emulator or playback pass is claimed.
+- Follow-up CI must run on the corrected branch head. Merge and publish only after required tests, APK verification and emulator smoke succeed. Debug signing remains expected when production keystore is absent; do not publish a stable production release in that case.
