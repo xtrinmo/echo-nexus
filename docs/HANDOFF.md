@@ -159,3 +159,10 @@ GitHub Actions → Android CI run → **Artifacts** section → download **Echo-
 - Two earlier workflow runs for head `810466e` completed with failure and returned no jobs through the connector. The current head has no associated pull_request run visible to the connector. The connector exposes no workflow-dispatch action.
 - Exact manual workflow trigger steps are at the top of Issue #17. Owner must run Actions → Android CI → Run workflow → branch `fix/arm64-lite-playback`.
 - No APK artifact, hash, size, emulator pass, or physical playback pass is verified yet. Do not claim delivery until the artifact is downloaded and verified.
+
+## 2026-12-18 — workflow repair
+
+- PR #24 head advanced to `0ab89a42207b5b2df37022633f28a54bfb262776`.
+- Fixed duplicate `runtime-smoke` / `release` job definitions and removed a stray shell fragment from `.github/workflows/android-build.yml`; there is now one build job, one ARM64 smoke job, and one guarded release job.
+- The release job downloads `Echo-Nexus-Arm64-Lite-APK`, matching the build artifact name.
+- Current head has no PR Actions run visible through the connector. Manual dispatch steps remain at the top of Issue #17. APK delivery is still blocked on that run/artifact.
