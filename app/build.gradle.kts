@@ -1,15 +1,6 @@
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-val echoLite = project.findProperty("echoLite")?.toString()?.toBoolean() == true
-
-val localProperties = Properties()
-val localPropertiesFile = rootProject.file("local.properties")
-
-if (localPropertiesFile.exists()) {
-  localProperties.load(localPropertiesFile.inputStream())
-}
-
 plugins {
   id("com.android.application")
   alias(libs.plugins.hilt)
@@ -17,6 +8,15 @@ plugins {
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
   alias(libs.plugins.protobufPlugin)
+}
+
+val echoLite = project.findProperty("echoLite")?.toString()?.toBoolean() == true
+
+val localProperties = Properties()
+val localPropertiesFile = rootProject.file("local.properties")
+
+if (localPropertiesFile.exists()) {
+  localProperties.load(localPropertiesFile.inputStream())
 }
 
 // vivo OriginOS Atomic Island only shows apps whose package name is on a list hardcoded in
