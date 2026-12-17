@@ -15,12 +15,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+
+/** Hard upper bound for add-on-first playback resolution; null means use YouTube. */
+internal const val ADDON_RESOLUTION_TIMEOUT_MS = 8_000L
+
+internal suspend fun <T> resolveAddonWithinTimeout(resolve: suspend () -> T?): T? =
+  withTimeoutOrNull(ADDON_RESOLUTION_TIMEOUT_MS) { resolve() }
 
 @Serializable
 data class AddonEndpoint(
