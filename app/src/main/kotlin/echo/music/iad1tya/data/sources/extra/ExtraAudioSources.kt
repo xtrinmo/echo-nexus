@@ -114,19 +114,20 @@ object ExtraAudioSources {
     durationMs: Long? = null,
     enableMonochrome: Boolean,
     enableJioSaavn: Boolean,
-  ): ExtraStreamResult? {
-    if (title.isBlank() || artist.isBlank()) return null
-    val queries = TrackMatcher.buildSearchQueries(title, artist)
-    if (queries.isEmpty()) return null
+  ): ExtraStreamResult? =
+    withContext(Dispatchers.IO) {
+      if (title.isBlank() || artist.isBlank()) return@withContext null
+      val queries = TrackMatcher.buildSearchQueries(title, artist)
+      if (queries.isEmpty()) return@withContext null
 
-    if (enableMonochrome) {
-      resolveMonochrome(queries, durationMs)?.let { return it }
+      if (enableMonochrome) {
+        resolveMonochrome(queries, durationMs)?.let { return@withContext it }
+      }
+      if (enableJioSaavn) {
+        resolveJioSaavn(queries, durationMs)?.let { return@withContext it }
+      }
+      null
     }
-    if (enableJioSaavn) {
-      resolveJioSaavn(queries, durationMs)?.let { return it }
-    }
-    return null
-  }
 
   private fun resolveMonochrome(
     queries: List<Triple<String, String, String>>,
