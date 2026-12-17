@@ -141,3 +141,12 @@ GitHub Actions → Android CI run → **Artifacts** section → download **Echo-
 - Validation is pending on Actions. No APK, playback pass, merge, or signing claim is made yet.
 - Next implementation targets: lazy Automix model initialization, startup/main-thread blocking removal, deferred PoToken WebView warmup, arm64-only Lite packaging, and APK artifact verification.
 - Signing: no production keystore values or signing keys were accessed or changed.
+
+## 2026-12-18 — arm64 Lite build path
+
+- Additional playback/startup changes are on `fix/spotify-origin-cookie-isolation`: Automix BeatThis/Silero models now load only after Automix is used; player-start DataStore reads and Discord Room lookup no longer use main-thread `runBlocking`; Coil image-loader creation uses an asynchronous cache-size prefetch with a non-blocking default; PoToken WebView warmup is deferred by 1.5 seconds.
+- Playback buffering is bounded to 30s minimum / 90s maximum, with size-priority enabled for low-memory devices.
+- Lite build mode: `-PechoLite=true`. The app module excludes ONNX model assets and the app runtime dependency; the playback module uses ONNX Runtime as compile-only so normal/classical DSP fallback remains available without the runtime.
+- Android CI is being narrowed to one `arm64-v8a` FOSS Lite APK. Verification now checks the single APK's ABI/native libraries and rejects ONNX model assets or the ONNX Runtime native library.
+- The emulator smoke job was switched to an ARM64 Android 15 image to match the APK. This remains pending and may be constrained by hosted-runner ARM emulation.
+- No APK size/hash or playback pass is claimed until the artifact and test jobs complete.
