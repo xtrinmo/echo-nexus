@@ -517,3 +517,102 @@ Interpretation:
 - **Independent hypothesis:** enabled add-ons can delay ordinary online stream resolution before YouTube fallback; fresh install has no add-ons.
 - **Prepared:** minimal redacted logging patch scope, branch/PR title/description, privacy rules and exact phone test script. No branch or code patch created because owner approval is required for code changes.
 - **Next:** Section D performance baseline and Media3/buffer assessment. Issue #17 remains open; no fixes or merges.
+
+
+## 2026-12-17 — Section D: performance baseline and Media3/buffer assessment (read-only)
+
+### D.1 Proven startup and main-thread work
+
+- MainActivity binds MusicService and explicitly pre-starts it for warmup (MainActivity.kt 348, 404–406). MusicService.onCreate creates the player/session and starts model initialization.
+- App.onCreate synchronously calls CipherDeobfuscator.initialize() and YTPlayerUtils.initialize() (App.kt 108–116). CipherDeobfuscator -> PlayerConfigStore.initialize() reads bundled config and cached overlay synchronously; remote refresh is scheduled separately. YTPlayerUtils.initialize() calls PoTokenGenerator.initialize(), which launches a GlobalScope coroutine on Dispatchers.Main and creates/prewarms PoTokenWebView (PoTokenGenerator.kt 18–42). This is main-thread WebView creation/JS work during startup, even before the first play tap.
+- MusicService starts BeatThisTracker/Silero VAD ONNX initialization in Dispatchers.IO on service creation (MusicService.kt 1830–1905). The analysis work is background/low priority, but it starts during app warmup even if the user only wants ordinary music playback. This is CPU/RAM pressure, not proven UI-thread blocking. MusicService's own comments describe large analysis/render allocations and a historical ~270 ms GC pause on the playback thread; this is a code comment, not a measurement on the owner's phone.
+- createExoPlayer() performs two runBlocking blocks containing multiple synchronous DataStore reads (MusicService.kt 2428–2492). MusicService is created on the service/main looper, so the initial player construction blocks main while waiting for IO. The same createExoPlayer() is called from crossfade secondary-player prebuffering inside the service's Main.immediate scope (MusicService.kt 7218–7330 and 8232); that can also block main during playback when crossfade is enabled.
+- DataStore.get(key) helpers use runBlocking(Dispatchers.IO) (DataStore.kt 16, 23–30). The coroutine runs on IO, but the caller thread is synchronously blocked. Any Main-thread caller still stalls UI.
+- currentPresenceSong() wraps a Room query in runBlocking(Dispatchers.IO) (MusicService.kt 5360–5364). DiscordPresenceManager invokes the song provider inside withContext(Dispatchers.Main.immediate) (DiscordPresenceManager.kt 300–326), so when Discord RPC is active this database read blocks main.
+- App.newImageLoader() has a runBlocking fallback to read MaxImageCacheSizeKey if cachedCoilCacheSize has not yet been populated (App.kt 360–392). The value is prefetched asynchronously in App.onCreate on IO, so this is a race: usually cache is ready, but if Coil asks first, its factory caller (normally main) blocks.
+- No synchronous OkHttp/HTTP request on main was found in the reviewed playback/startup path. ExtensionManager's OkHttp execute calls run inside withContext(Dispatchers.IO); Coil performs image fetches through its own dispatchers. Resolver runBlocking is on the Media3 loading/resolver thread, not the UI thread.
+
+### D.2 Direct runBlocking locations found in reviewed startup/playback files
+
+| File + lines | Thread context | Effect |
+|---|---|---|
+| App.kt 360–392 (runBlocking at ~366) | ImageLoader factory caller, normally main | Fallback DataStore read can stall first image/UI composition if async prefetch has not completed. |
+| DataStore.kt 16–30 (two helpers) | Work runs on IO; caller is blocked | Shared synchronous preference API; main-thread callsites still block main. |
+| MusicService.kt 2428–2445, 2480–2492 | Main service looper in initial createExoPlayer; also Main scope during secondary-player prebuffer | Multiple nested synchronous DataStore reads delay startup/crossfade work. |
+| MusicService.kt 5360–5364 | Called through DiscordPresenceManager's Main.immediate callback when RPC enabled | Main-thread wait for Room query. |
+| MusicService.kt 5439–5440, 5479–5484, 5557 | Media3 ResolvingDataSource / stream-loading thread | Not UI jank directly, but blocks the stream-resolution path and can leave player at 0:00. |
+| PoTokenGenerator.kt 55–80 (runBlocking at ~58 and cleanup ~70) | Called from resolver path; blocks that resolver thread while WebView work is dispatched to Main | PoToken timeout/cleanup delays stream resolution; not normally a direct main-thread runBlocking. |
+
+The repository's GitHub code-search endpoint returned no indexed code matches, so this is the complete direct-occurrence list from the high-risk startup/playback files reviewed, not a claim that no isolated runBlocking exists in every unrelated module. No runBlocking was found in the reviewed PlayerConnection, InnerTubeXResolver, ExtensionManager, SpotifySessionManager, MainActivity, or lyrics helper files.
+
+### D.3 Compose and image-loading candidates (not yet measured)
+
+- Player screen reads playback position and duration every 200 ms while playing (Player.kt 1150–1170). Because position is held in the Player composable, this can invalidate the player UI subtree five times per second.
+- Synced Lyrics polls position every 50 ms (Lyrics.kt 639–657). It only changes currentLineIndex when the active line changes, so it is a 20 Hz polling loop but not necessarily 20 Hz recomposition.
+- FloatingMiniPlayer polls progress every 300 ms when the Nothing theme is active and the mini player is non-inline; paused interval is 1 second (FloatingMiniPlayer.kt 250–266).
+- HomeScreen collects at least 21 StateFlows at its root (HomeScreen.kt 452–488). Any emitted value can invalidate that large composable; the streams are mostly lists/settings, so actual jank must be profiled rather than assumed.
+- PlayerBackgroundStyle.GRADIENT is the default. GLOW_ANIMATED is optional and uses an infinite transition plus animated color/gradient calculations (Player.kt 350–370, 1318–1348). It is a candidate only when selected.
+- Coil ImageLoader memory cache is 25% of the app memory-class budget; disk cache defaults to 512 MiB via MaxImageCacheSizeKey, user-configurable, and disabled when set <=0 (App.kt 120–130, 360–400). 512 MiB is disk storage, not RAM. Hardware bitmaps are enabled on supported API levels and crossfade is enabled. CoilBitmapLoader uses ImageLoader's suspend execute path and timeout; no synchronous network on main was found.
+- HomeScreen uses multiple lazy lists/rows and remote artwork. Lazy containers reduce off-screen work, but many image requests plus large memory cache may pressure low-RAM devices. Measure actual hit rate, decode time, memory and jank before changing cache limits.
+- Kuromoji IPADIC Tokenizer is lazy-initialized on first Japanese lyric romanization; romanizeJapanese() runs tokenization on Dispatchers.Default (LyricsUtils.kt 1253, 1646–1649). It is not an app-startup load.
+- Theme defaults to AppFont.SYSTEM / FontFamily.Default. Google Sans, Sans Flex, Outfit and Plus Jakarta font families are only selected when user chooses them (Theme.kt 43–60); custom font resources are not required for basic playback.
+- QuickJS is extension-script runtime, FFmpeg is feature-specific audio export/transform, and Rust metadata/DSP/USB libraries are feature-specific. They are not part of ordinary ExoPlayer stream playback unless the corresponding feature is invoked.
+- PoTokenWebView prewarm is the exception: it is initiated during App startup on Main. ONNX BeatThis/Silero model initialization is background IO but starts with the warmed MusicService. Both are startup cost candidates.
+
+### D.4 Measurable baseline plan
+
+Before any optimization, instrument and capture:
+1. Cold start: force-stop, launch, timestamp launch-to-first-home-content and launch-to-interactive. 5 runs; report p50/p95.
+2. Warm start: return from background with process alive; measure time to interactive.
+3. Tap-to-audio: tap Play to first audio-position-advancing event (not merely Player.STATE_READY); capture p50/p95 across online, downloaded and airplane-local tracks.
+4. Search: submit query to first result and full result list; separately measure home content readiness.
+5. Scroll jank: Home, Search, Player and Lyrics; frame durations, percent >16.7 ms and >33.3 ms, longest stall, dropped frames. Use Macrobenchmark FrameTimingMetric/JankStats and Perfetto.
+6. Memory: PSS/RSS, Java heap, native heap and peak after cold start, home loaded, 5–10 min playback, opening Player/Lyrics, and optional AI screen; record GC count and pause durations.
+7. Playback stability: time buffered, allocator bytes, cache hit/miss, first byte, underrun count/duration, rebuffer count/duration, HTTP status and decoder errors.
+8. Power/thermal: 10-minute playback on Wi-Fi and mobile data; CPU use, thermal status, battery delta and audio-route changes.
+
+CI API 30, 33 and 35 x86_64 emulators can gate install/start, service lifecycle, notification permission, media-session controls, online/local fake-server tests, and API-specific behavior. Use Macrobenchmark for repeatable relative regression signals.
+x86_64 emulator cannot validate arm64 native ABI/library loading, ARM CPU scheduling, real Mali GPU/driver, OEM AudioTrack/codec behavior, Bluetooth/USB audio, thermal throttling, low-RAM process pressure or real battery use.
+Physical arm64 matrix: TECNO Spark 10C plus at least one other budget/mid-range arm64 phone; cover Android 11/API30, 13/API33 and 15/API35 across devices. API31/32 and 34 can be emulator lifecycle coverage until a physical device is available.
+Do not invent acceptance thresholds before the baseline. Set cold-start, tap-to-audio, jank and PSS targets from measured p50/p95 and define a regression budget.
+
+### D.5 Media3 1.7.1 vs current stable 1.11.1
+
+- Repository version catalog pins Media3 1.7.1. Android's release notes explicitly say 1.7.1 has the same code as 1.6.1 (May 16, 2025), so the project is behind the current stable 1.11.1 (Sep 10, 2026); 1.12.0-rc01 is not stable.
+- Relevant changes since 1.7.1:
+  - 1.8.0 adds clearer cross-thread DefaultAudioSink exceptions and preload/playback thread checks; can expose latent thread misuse rather than silently tolerate it.
+  - 1.9.1 fixes repeated retries of FileNotFoundException, adjusts dynamic scheduling to reduce CPU wakeups, and fixes a possible ANR around wake-lock release.
+  - 1.9.3 fixes gapless playback stuck in compressed offload mode. App AudioOffload defaults false and is forced false during crossfade, so this is not the default path.
+  - 1.10.1 fixes propagation of ForegroundServiceStartNotAllowedException across thread boundaries and decoder-recovery crashes.
+  - 1.11.0 reduces OOM risk when prioritizeTimeOverSizeThresholds is true by falling back to buffer byte size if heap is tight; enables dynamic scheduling by default; improves AudioTrack initialization retry to at least 1 second; adds 100 ms underrun grace; changes AudioSink.configure signature and tightens MediaSession threading.
+  - 1.11.1 fixes a playback stall when prewarming a non-transitioning secondary renderer. The app uses a secondary ExoPlayer for crossfade rather than this exact secondary-renderer feature, so test crossfade but do not assume the fix applies.
+- Project Kotlin is 2.5.0; Media3 1.11.0's Kotlin metadata baseline is 2.2.0, so version direction is compatible, but R8/metadata issue #15 must be retested. No custom ForwardingAudioSink.configure override was found in the reviewed paths; still compile-test all modules.
+- Recommendation: upgrade to stable 1.11.1 in a separate branch after baseline and root-cause logging, not now and not to 1.12 RC. It offers relevant LoadControl memory, AudioTrack, MediaSession and FGS fixes, but it will not fix InnerTubeX extraction, CDN responses or Spotify WebView cleanup by itself. Test online/download/offline, 403/416/429/503, cache/range, notification/media buttons, API30/33/35, crossfade/Automix, focus/noisy/Bluetooth/USB and low-memory behavior before merge.
+
+### D.6 Buffer policy — current risk and A/B proposals
+
+Current MusicService configuration: minBuffer=360,000 ms, maxBuffer=360,000 ms, bufferForPlayback=150 ms, bufferForPlaybackAfterRebuffer=500 ms, prioritizeTimeOverSizeThresholds=true (MusicService.kt 2455–2466).
+
+Media3 1.7.1 DefaultLoadControl allocates in 64 KiB segments and normally computes a minimum target of 200 segments (~12.5 MiB). With prioritizeTimeOverSizeThresholds=true, it prioritizes the 360-second time threshold over the byte target; it does not preallocate six minutes, but incrementally continues loading until the time threshold. Equal min/max removes useful time-based adaptation.
+
+Compressed audio payload for a full 360 seconds (decimal bitrate):
+| Bitrate | Payload bytes | Approx MiB |
+|---|---:|---:|
+| 128 kbps | 5,760,000 | 5.49 |
+| 160 kbps | 7,200,000 | 6.87 |
+| 256 kbps | 11,520,000 | 10.99 |
+| 320 kbps | 14,400,000 | 13.73 |
+
+This is payload-only; allocator segment rounding, sample metadata, decoder buffers and other app/native memory add overhead. The separate AudioTrack PCM buffer is 750–1200 ms (MusicService.kt 5925–5950), not another 360-second PCM buffer. The source comment says this PCM range was chosen after a historical ~270 ms GC pause; that is not a current-device measurement.
+
+A/B candidates, not changes:
+- Low-RAM: min 15 s / max 45 s / start 500 ms / rebuffer 1,000 ms / prioritizeTimeOverSizeThresholds=false.
+- Balanced: min 30 s / max 90 s / start 250–500 ms / rebuffer 1,000–1,500 ms / prioritize=false.
+- Higher-jitter network: min 60 s / max 120 s / start 500 ms / rebuffer 1,500 ms / prioritize=false.
+Compare against current 360/360/150/500/true. Measure tap-to-audio, rebuffer count/duration, buffered seconds, allocator bytes, PSS/native heap, CPU and battery at 128/160/256/320 kbps on Wi-Fi/mobile. Do not change buffer until the baseline proves it contributes to memory pressure or stalls.
+
+### Section D status
+- Proven risks: synchronous DataStore reads on main during player creation; main-thread PoTokenWebView prewarm; main-thread Room read when Discord presence is enabled; 360-second time-priority buffer; frequent progress polling; ONNX initialization during service warmup.
+- Hypotheses: these explain the owner's lag; no real-device Perfetto/Macrobenchmark/PSS baseline exists.
+- Recommendation: first capture the baseline; then isolate main-thread blocking and lazy-load optional AI models. Controlled Media3 1.11.1 branch is recommended after root-cause diagnostics. Buffer A/B only after measuring.
+- No code or dependency changes made.
