@@ -27,3 +27,13 @@ Updated: 2026-12-18
 - Pull request [#25](https://github.com/xtrinmo/echo-nexus/pull/25) is open; PR #23 was closed unmerged.
 - Latest CI run [#95](https://github.com/xtrinmo/echo-nexus/actions/runs/50181858309) is queued after the final Lite dependency adjustment; earlier run [#92](https://github.com/xtrinmo/echo-nexus/actions/runs/50181688115) is still in progress on an earlier commit.
 - Do not claim an APK exists until the verified Actions artifact is present and its package, ABI, size, SHA-256 and signing are recorded.
+
+
+## Run #113 failure and corrective commit
+
+- Run [#113](https://github.com/xtrinmo/echo-nexus/actions/runs/50182616500) failed at `:app:compileArm64LiteDebugKotlin` before test execution completed. The concrete causes were that the Lite flavor did not include the existing FOSS Cast no-op source set, and main-source `BeatTracker.kt` imported ONNX Runtime despite the Lite dependency being intentionally absent.
+- Corrective change: share the existing `src/foss/kotlin` Cast stubs with the `lite` source set; move the full ONNX-backed `BeatTracker` into a shared full-only source directory used by `foss` and `gms`; add a public-API-compatible Lite implementation with no ONNX imports.
+- ONNX Runtime dependency is now flavor-scoped to `foss` and `gms`, not Lite. CI explicitly checks `arm64LiteDebugCompileClasspath` and fails if ONNX appears.
+- Last.fm credentials were removed from the Gradle source and are read from `LASTFM_API_KEY` / `LASTFM_SECRET` environment variables. No credential values are logged or committed.
+- Restored a main-branch-only Pre-release job: after APK verification and Android 15 arm64 emulator smoke, publish tag `v1.4.12-lite.1` with a direct `.apk` asset. Debug/FOSS signing is allowed and must be labelled.
+- The Run #113 compile errors and this correction are being tracked in Issue #17. This commit does not claim CI success or an APK until a passing run and uploaded APK are verified.

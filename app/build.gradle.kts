@@ -1,8 +1,6 @@
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-val echoLite = project.findProperty("echoLite")?.toString()?.toBoolean() == true
-
 val localProperties = Properties()
 val localPropertiesFile = rootProject.file("local.properties")
 
@@ -47,10 +45,9 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     vectorDrawables.useSupportLibrary = true
 
-    // LastFM API keys from GitHub Secrets
-    val lastFmKey = "266d77b5790e413ada7e41ef100d017a"
-    val lastFmSecret = "41d3ae3b039ddac06c37fb30055bf93b"
-
+    // Last.fm credentials are injected at build time; never commit credentials.
+    val lastFmKey = System.getenv("LASTFM_API_KEY") ?: ""
+    val lastFmSecret = System.getenv("LASTFM_SECRET") ?: ""
     buildConfigField("String", "LASTFM_API_KEY", "\"$lastFmKey\"")
     buildConfigField("String", "LASTFM_SECRET", "\"$lastFmSecret\"")
 
@@ -135,6 +132,14 @@ android {
       buildConfigField("String", "ARCHITECTURE", "\"x86_64\"")
       ndk { abiFilters.add("x86_64") }
     }
+  }
+
+  // Lite reuses the existing no-GMS/FOSS Cast stubs. Full ONNX beat tracking is
+  // compiled only into the full FOSS and GMS variants.
+  sourceSets {
+    getByName("lite").java.srcDir("src/foss/kotlin")
+    getByName("foss").java.srcDir("src/full/kotlin")
+    getByName("gms").java.srcDir("src/full/kotlin")
   }
 
   signingConfigs {
@@ -379,7 +384,9 @@ dependencies {
   implementation(libs.androidx.core.splashscreen)
   implementation(libs.ffmpeg.kit.audio)
   implementation("io.github.dokar3:quickjs-kt-android:1.0.14")
-  if (!echoLite) implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+  // ONNX is deliberately absent from Lite; full FOSS and GMS retain neural features.
+  "fossImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+  "gmsImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)

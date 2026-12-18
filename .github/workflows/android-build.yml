@@ -88,6 +88,16 @@ jobs:
           fi
         done
 
+    - name: Verify Lite compile classpath excludes ONNX Runtime
+      run: |
+        set -euo pipefail
+        ./gradlew --no-daemon :app:dependencies --configuration arm64LiteDebugCompileClasspath | tee lite-compile-classpath.txt
+        if grep -Eiq 'onnxruntime|ai\.onnxruntime' lite-compile-classpath.txt; then
+          echo "FAIL: ONNX Runtime leaked onto arm64LiteDebugCompileClasspath"
+          exit 1
+        fi
+        echo "PASS: no ONNX Runtime dependency on Lite compile classpath."
+
     - name: Run Required Unit Tests
       run: |
         chmod +x gradlew
@@ -252,3 +262,87 @@ jobs:
         path: runtime-smoke-logcat.txt
         if-no-files-found: ignore
         retention-days: 14
+
+
+  release:
+    name: Publish arm64 Lite Pre-release
+    needs: [build, runtime-smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_KEYSTORE_CONFIGURED: ${{ secrets.KEYSTORE_BASE64 != '' }}
+    steps:
+    - name: Download verified arm64 Lite APK
+      uses: actions/download-artifact@v7
+      with:
+        name: Echo-Nexus-Arm64-Lite-APK
+        path: dist
+
+    - name: Publish direct APK asset as Pre-release
+      shell: bash
+      run: |
+        set -euo pipefail
+        mapfile -t APK_FILES < <(find dist -type f -name '*.apk' -print | sort)
+        if [ "${#APK_FILES[@]}" -ne 1 ]; then
+          echo "FAIL: expected exactly one verified arm64 Lite APK; found ${#APK_FILES[@]}"
+          exit 1
+        fi
+        apk="${APK_FILES[0]}"
+        asset="EchoNexus-arm64-v8a-Lite.apk"
+        cp "$apk" "$asset"
+        size="$(stat -c '%s' "$asset")"
+        human="$(du -h "$asset" | cut -f1)"
+        digest="$(sha256sum "$asset" | awk '{print $1}')"
+        tag="v1.4.12-lite.1"
+        notes="$(mktemp)"
+        trap 'rm -f "$notes"' EXIT
+        {
+          echo "# Echo Nexus 1.4.12 — arm64-v8a Lite"
+          echo
+          echo "- Version: 1.4.12 (versionCode 173)"
+          echo "- Package: echo.music.iad1tya"
+          echo "- ABI: arm64-v8a only"
+          echo "- APK size: $human ($size bytes)"
+          echo "- SHA-256: $digest"
+          echo "- Source commit: $GITHUB_SHA"
+          echo "- Actions run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo
+          if [ "$RELEASE_KEYSTORE_CONFIGURED" = "true" ]; then
+            echo "- Signing: production release keystore (verified by the build job)."
+          else
+            echo "- Signing: DEBUG-SIGNED/FOSS CI key; this is a Pre-release, not a production-signed stable release."
+          fi
+          echo
+          echo "## Install warning"
+          echo
+          echo "If an existing Echo installation is signed with a different certificate, Android will reject the update. Back up app data and downloads before uninstalling the old app; uninstalling may erase local app data."
+          echo
+          echo "## Lite feature exclusions"
+          echo
+          echo "- Google Cast is unavailable in this no-GMS Lite build."
+          echo "- ONNX Runtime, BeatThis/Silero neural models, AI Automix and custom font selection are excluded. Classical DSP and core local/online music playback remain."
+          echo
+          echo "## Phone test script"
+          echo
+          echo "1. Install the APK on an Android 11–15 arm64-v8a phone."
+          echo "2. Open Search, search for a known song, and start online playback."
+          echo "3. Test play/pause, seek, next/previous, lyrics and queue."
+          echo "4. Lock the screen for 5 minutes; verify background playback and notification controls."
+          echo "5. Repeat on Wi-Fi and mobile data; watch for UI stalls, audio dropouts and crashes."
+          echo "6. Open Settings → System → Share playback trace if playback fails; ensure the trace contains no cookies, tokens or signed URLs."
+          echo
+          echo "## Download"
+          echo
+          echo "- Direct APK asset: EchoNexus-arm64-v8a-Lite.apk"
+        } > "$notes"
+        if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release upload "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "Echo Nexus 1.4.12 — arm64 Lite" --notes-file "$notes" --prerelease
+        else
+          gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --title "Echo Nexus 1.4.12 — arm64 Lite" --notes-file "$notes" --prerelease --target "$GITHUB_SHA"
+        fi
+        echo "Published $tag — $asset — $human — SHA-256 $digest"
