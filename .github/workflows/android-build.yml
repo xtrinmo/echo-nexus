@@ -256,7 +256,7 @@ jobs:
         trap 'echo "VERIFY FAIL at line $LINENO: $BASH_COMMAND"' ERR
         mapfile -t APK_FILES < <(find app/build/outputs/apk -type f -name "*.apk" -print | sort)
         echo "APK files discovered: ${#APK_FILES[@]}"
-        printf '%s\\n' "${APK_FILES[@]}"
+        printf '%s\n' "${APK_FILES[@]}"
         if [ "${#APK_FILES[@]}" -ne 1 ]; then
           echo "FAIL: expected exactly one APK in this single-variant build"
           exit 1
@@ -266,20 +266,20 @@ jobs:
         echo "APK size: $(stat -c '%s' "$apk") bytes"
         entries="$(unzip -Z1 "$apk")"
         echo "Native library entries:"
-        printf '%s\\n' "$entries" | grep '^lib/' || true
-        actual_abis="$(printf '%s\\n' "$entries" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u)"
+        printf '%s\n' "$entries" | grep '^lib/' || true
+        actual_abis="$(printf '%s\n' "$entries" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u)"
         echo "Detected ABIs: [$actual_abis]"
         if [ "$actual_abis" != "arm64-v8a" ]; then
           echo "FAIL: expected only arm64-v8a native libraries"
           exit 1
         fi
         for lib in libecho_dsp.so libusbaudio_driver.so libecho_metadata.so; do
-          if ! printf '%s\\n' "$entries" | grep -Fxq "lib/arm64-v8a/$lib"; then
+          if ! printf '%s\n' "$entries" | grep -Fxq "lib/arm64-v8a/$lib"; then
             echo "FAIL: missing native library $lib"
             exit 1
           fi
         done
-        if printf '%s\\n' "$entries" | grep -Eq '(^|/)libonnxruntime\\.so$|^assets/(beatthis|silero)/'; then
+        if printf '%s\n' "$entries" | grep -Eq '(^|/)libonnxruntime\.so$|^assets/(beatthis|silero)/'; then
           echo "FAIL: Lite APK contains ONNX runtime or neural model assets"
           exit 1
         fi
@@ -291,25 +291,25 @@ jobs:
             echo "FAIL: ONNX Runtime bytecode present in $dex"
             exit 1
           fi
-        done < <(printf '%s\\n' "$entries" | grep -E '^classes([0-9]+)?[.]dex$' || true)
+        done < <(printf '%s\n' "$entries" | grep -E '^classes([0-9]+)?[.]dex$' || true)
         echo "DEX files checked: $dex_count"
 
         AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
         test -x "$AAPT"
         BADGING="$("$AAPT" dump badging "$apk")"
-        echo "APK package metadata: $(printf '%s\\n' "$BADGING" | grep '^package:')"
-        if ! printf '%s\\n' "$BADGING" | grep -Fq "package: name='echo.music.iad1tya'"; then
+        echo "APK package metadata: $(printf '%s\n' "$BADGING" | grep '^package:')"
+        if ! printf '%s\n' "$BADGING" | grep -Fq "package: name='echo.music.iad1tya'"; then
           echo "FAIL: wrong package name"; exit 1
         fi
-        if ! printf '%s\\n' "$BADGING" | grep -Fq "versionCode='174' versionName='1.4.12-lite.1'"; then
+        if ! printf '%s\n' "$BADGING" | grep -Fq "versionCode='174' versionName='1.4.12-lite.1'"; then
           echo "FAIL: wrong version code/name"; exit 1
         fi
 
         APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
         test -x "$APKSIGNER"
         SIGNATURE="$("$APKSIGNER" verify --verbose --print-certs "$apk" 2>&1)"
-        printf '%s\\n' "$SIGNATURE"
-        CERT_SHA256="$(printf '%s\\n' "$SIGNATURE" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+        printf '%s\n' "$SIGNATURE"
+        CERT_SHA256="$(printf '%s\n' "$SIGNATURE" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
         if [ -z "$CERT_SHA256" ]; then
           echo "FAIL: certificate SHA-256 fingerprint missing"
           exit 1

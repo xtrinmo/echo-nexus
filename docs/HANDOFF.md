@@ -96,3 +96,10 @@ Updated: 2026-12-18
 - `Build arm64 Lite TEST APK (debug signed; skip R8/minify)` succeeded.
 - `Verify arm64 Lite APK` failed before the normal artifact upload. The GitHub job-log download exceeded the connector's 64 MiB decoded-message limit (reported payload ~299.7 MB), so the exact failed shell assertion could not be retrieved through that endpoint.
 - Follow-up pipeline change: always upload a short-lived diagnostic APK artifact immediately after build, search all APK output directories rather than assuming one exact path, and use an ERR trap plus explicit markers for package/version/ABI/native-library/model/signature checks. This allows APK inspection even if a verification assertion fails.
+
+
+## Run #127 verification follow-up
+
+- The first verification implementation failed after the debug APK assembly step. The full Actions job log exceeded the connector's decoded-response limit, so the exact failing assertion could not be read from the log endpoint.
+- Source inspection found over-escaped newline and regular-expression sequences in the verification shell block. The next revision normalizes these escapes, emits explicit diagnostics for each gate, searches all APK output folders, and uploads the built APK to a short-retention diagnostic artifact even when verification fails.
+- Do not treat the debug APK as verified until the diagnostic run passes every gate.
