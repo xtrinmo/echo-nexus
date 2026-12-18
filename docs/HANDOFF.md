@@ -81,3 +81,10 @@ Updated: 2026-12-18
 - The Lite manifest overlay removes Google Cast provider metadata and the Cast reconnection service. Lite Cast API stubs remain in place for the shared playback path.
 - Stable production signing remains a separate manual gate. This workflow never moves or overwrites `nexus-latest`.
 - Local environment limitation: this sandbox cannot resolve GitHub over the network and has no checked-out Android project/SDK, so a local Android APK build cannot be claimed. CI is the Android compiler/emulator verifier.
+
+
+## Run #126 workflow parser failure and correction
+
+- Run [#126](https://github.com/xtrinmo/echo-nexus/actions/runs/50229225074) failed before job creation (zero jobs). The workflow-level shell here-document delimiter was not indented inside the YAML `run: |` block, so the YAML block ended early.
+- Corrective change: indent the complete issue-comment here-document inside the block scalar. Also normalize shell `printf` newline escapes and grep regular-expression escapes in the APK verification/static audit steps.
+- This was a workflow syntax failure, not a Kotlin, unit-test, or APK failure. No APK was produced by Run #126.

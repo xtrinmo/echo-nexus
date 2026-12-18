@@ -160,7 +160,7 @@ jobs:
           echo "FAIL: ONNX implementation remains in a main/Lite source set"
           exit 1
         fi
-        if grep -R -nE 'com\\.google\\.android\\.gms\\.cast|CastContext|RemoteMediaClient|CastSession' app/src/main/kotlin app/src/lite/kotlin playback/src/main/kotlin playback/src/lite/kotlin 2>/dev/null; then
+        if grep -R -nE 'com\.google\.android\.gms\.cast|CastContext|RemoteMediaClient|CastSession' app/src/main/kotlin app/src/lite/kotlin playback/src/main/kotlin playback/src/lite/kotlin 2>/dev/null; then
           echo "FAIL: GMS Cast implementation leaked into shared/Lite Kotlin sources"
           exit 1
         fi
@@ -247,37 +247,37 @@ jobs:
         mapfile -t APK_FILES < <(find app/build/outputs/apk/arm64Lite/debug -type f -name "*.apk" -print | sort)
         if [ "${#APK_FILES[@]}" -ne 1 ]; then
           echo "FAIL: expected one arm64 Lite debug APK, found ${#APK_FILES[@]}"
-          printf '%s\\n' "${APK_FILES[@]}"
+          printf '%s\n' "${APK_FILES[@]}"
           exit 1
         fi
         apk="${APK_FILES[0]}"
         entries="$(unzip -Z1 "$apk")"
-        actual_abis="$(printf '%s\\n' "$entries" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u)"
+        actual_abis="$(printf '%s\n' "$entries" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u)"
         if [ "$actual_abis" != "arm64-v8a" ]; then
           echo "FAIL: expected only arm64-v8a native libraries; found [$actual_abis]"
           exit 1
         fi
         for lib in libecho_dsp.so libusbaudio_driver.so libecho_metadata.so; do
-          printf '%s\\n' "$entries" | grep -Fxq "lib/arm64-v8a/$lib" || { echo "FAIL: missing $lib"; exit 1; }
+          printf '%s\n' "$entries" | grep -Fxq "lib/arm64-v8a/$lib" || { echo "FAIL: missing $lib"; exit 1; }
         done
-        if printf '%s\\n' "$entries" | grep -Eq '(^|/)libonnxruntime\\.so$|^assets/(beatthis|silero)/'; then
+        if printf '%s\n' "$entries" | grep -Eq '(^|/)libonnxruntime\.so$|^assets/(beatthis|silero)/'; then
           echo "FAIL: Lite APK contains ONNX runtime or neural model assets"; exit 1
         fi
         while IFS= read -r dex; do
           if unzip -p "$apk" "$dex" | strings | grep -Fq "ai/onnxruntime"; then
             echo "FAIL: ONNX Runtime bytecode present in $dex"; exit 1
           fi
-        done < <(printf '%s\\n' "$entries" | grep -E '^classes([0-9]+)?[.]dex$' || true)
+        done < <(printf '%s\n' "$entries" | grep -E '^classes([0-9]+)?[.]dex$' || true)
 
         AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
         BADGING="$("$AAPT" dump badging "$apk")"
-        printf '%s\\n' "$BADGING" | grep -Fq "package: name='echo.music.iad1tya' versionCode='174' versionName='1.4.12-lite.1'" || {
-          echo "FAIL: package/version mismatch"; printf '%s\\n' "$BADGING"; exit 1;
+        printf '%s\n' "$BADGING" | grep -Fq "package: name='echo.music.iad1tya' versionCode='174' versionName='1.4.12-lite.1'" || {
+          echo "FAIL: package/version mismatch"; printf '%s\n' "$BADGING"; exit 1;
         }
         APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
         SIGNATURE="$("$APKSIGNER" verify --verbose --print-certs "$apk" 2>&1)"
-        printf '%s\\n' "$SIGNATURE"
-        CERT_SHA256="$(printf '%s\\n' "$SIGNATURE" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+        printf '%s\n' "$SIGNATURE"
+        CERT_SHA256="$(printf '%s\n' "$SIGNATURE" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
         if [ -z "$CERT_SHA256" ]; then echo "FAIL: certificate SHA-256 fingerprint missing"; exit 1; fi
 
         mkdir -p dist
@@ -446,23 +446,23 @@ jobs:
           --title "Echo Nexus Lite arm64 TEST build (debug signed)" \
           --notes-file "$notes" --target "$GITHUB_SHA" --prerelease
         body="$(cat <<EOF
-Published the verified **Echo Nexus Lite arm64 TEST build (debug signed)**.
-
-Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag
-Direct APK: https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/Echo-Nexus-Lite-arm64-v8a-TEST.apk
-
-Size: $size bytes
-SHA-256: $digest
-Certificate SHA-256: $cert
-Package: $package
-Version: $version (174)
-ABI: $abi
-Source: $GITHUB_SHA
-Actions: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-
-Debug-signed test build only; not stable/production. Uninstalling an older app may erase local data and downloads—back them up first.
-EOF
-)"
+        Published the verified **Echo Nexus Lite arm64 TEST build (debug signed)**.
+        
+        Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag
+        Direct APK: https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/Echo-Nexus-Lite-arm64-v8a-TEST.apk
+        
+        Size: $size bytes
+        SHA-256: $digest
+        Certificate SHA-256: $cert
+        Package: $package
+        Version: $version (174)
+        ABI: $abi
+        Source: $GITHUB_SHA
+        Actions: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+        
+        Debug-signed test build only; not stable/production. Uninstalling an older app may erase local data and downloads—back them up first.
+        EOF
+        )"
         gh issue comment 17 --repo "$GITHUB_REPOSITORY" --body "$body"
 
   stable-release-signing-guard:
