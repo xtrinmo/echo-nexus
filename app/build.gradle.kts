@@ -41,7 +41,8 @@ android {
     val lastFmKey = System.getenv("LASTFM_API_KEY") ?: ""
     val lastFmSecret = System.getenv("LASTFM_SECRET") ?: ""
     buildConfigField("String", "LASTFM_API_KEY", "\"$lastFmKey\"")
-    buildConfigField("String", "LASTFM_SECRET", "\"$lastFmSecret\"")    buildConfigField(
+    buildConfigField("String", "LASTFM_SECRET", "\"$lastFmSecret\"")
+    buildConfigField(
       "String",
       "FLOW_NEURO_BASE_URL",
       project.findProperty("FLOW_NEURO_BASE_URL")?.toString()?.let { "\"$it\"" }

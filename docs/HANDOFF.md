@@ -62,3 +62,9 @@ Updated: 2026-12-18
 - The stricter source-set gate then found `StemSeparator.kt` still importing ONNX Runtime from `playback/src/main`. The full implementation is moved to `playback/src/full`; Lite receives an API-compatible no-op stub and a regression test.
 - Additional corrections: all playback-path add-on lookups are bounded and cancellable; the existing 429/503 pacing gate is wired to actual HTTP responses; manual add-on requests use cancellable OkHttp callbacks.
 - Latest Release publishing is aligned with the existing `nexus-latest` stable release, not a separate prerelease tag.
+
+
+## Run #123 build-script syntax correction
+
+- Run [#123](https://github.com/xtrinmo/echo-nexus/actions/runs/50225735553) confirmed Rust ARM64 JNI compilation and artifact creation, then caught a malformed line in `app/build.gradle.kts`: removing unused GitHub OAuth fields had joined the Last.fm secret declaration to the Flow Neuro BuildConfig declaration.
+- Corrected the newline and removed the now-unused synchronous ExtraAudioSources import. The run failed before dependency gates or tests; no APK was produced.
