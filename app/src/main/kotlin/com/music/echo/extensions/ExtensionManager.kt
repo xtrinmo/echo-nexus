@@ -33,6 +33,8 @@ import okhttp3.Request
 /** Hard upper bound for add-on-first playback resolution; null means use YouTube. */
 internal const val ADDON_RESOLUTION_TIMEOUT_MS = 8_000L
 
+internal fun isAddonPacingStatus(code: Int): Boolean = code == 429 || code == 503
+
 internal suspend fun <T> resolveAddonWithinTimeout(
   timeoutMs: Long = ADDON_RESOLUTION_TIMEOUT_MS,
   resolve: suspend () -> T?,
@@ -134,11 +136,10 @@ constructor(
     /** The host answered 429/503: recorded once, so the caller can skip it for a while. */
     @androidx.annotation.VisibleForTesting
     internal fun noteRateLimit(code: Int, now: Long = System.currentTimeMillis()) {
+        if (!isAddonPacingStatus(code)) return
         lastRateLimitAtMs = now
         android.util.Log.i("ExtensionManager", "Add-on host is pacing requests (HTTP $code)")
     }
-
-    private fun isPacingStatus(code: Int): Boolean = code == 429 || code == 503
 
   fun sanitizeUrl(url: String): String {
     var u = url.trim()
@@ -170,14 +171,14 @@ constructor(
       try {
         val manifestUrl = "${baseUrl.removeSuffix("/")}/manifest.json"
         val request = Request.Builder().url(manifestUrl).build()
-        val response = httpClient.newCall(request).execute()
-        response.use { res ->
-          val body = res.body?.string()
-          if (res.isSuccessful && !body.isNullOrEmpty()) {
-            val manifest = json.decodeFromString<AddonManifest>(body)
-            if (manifest.name.isNotBlank()) return@withContext manifest.name
-          }
+        val response = executeRequest(request)
+        val body = response.body
+        if (response.isSuccessful && !body.isNullOrEmpty()) {
+          val manifest = json.decodeFromString<AddonManifest>(body)
+          if (manifest.name.isNotBlank()) return@withContext manifest.name
         }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
       } catch (e: Exception) {
         android.util.Log.w(
           "ExtensionManager",
@@ -266,8 +267,9 @@ constructor(
           val baseUrl = baseUrlFor(addon)
           val searchUrl = "${baseUrl.removeSuffix("/")}/search?q=${encodeQuery(query)}"
           val request = Request.Builder().url(searchUrl).build()
-          val response = httpClient.newCall(request).execute()
-          val body = response.body?.string()
+          val response = executeRequest(request)
+          if (isPacing()) return@withContext results
+          val body = response.body
 
           if (response.isSuccessful && !body.isNullOrEmpty()) {
             val addonResponse: AddonSearchResponse = json.decodeFromString(body)
@@ -284,6 +286,8 @@ constructor(
               },
             )
           }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
         } catch (e: Exception) {
           e.printStackTrace()
         }
@@ -305,13 +309,15 @@ constructor(
         val streamUrlReq =
           "${baseUrl.removeSuffix("/")}/stream/${Uri.encode(trackId)}?quality=LOSSLESS"
         val request = Request.Builder().url(streamUrlReq).build()
-        val response = httpClient.newCall(request).execute()
-        val body = response.body?.string()
+        val response = executeRequest(request)
+        val body = response.body
 
         if (response.isSuccessful && !body.isNullOrEmpty()) {
           val streamRes: AddonStreamResponse = json.decodeFromString(body)
           return@withContext streamRes.url
         }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
       } catch (e: Exception) {
         e.printStackTrace()
       }
@@ -352,6 +358,7 @@ constructor(
                 if (continuation.isActive) continuation.resumeWithException(e)
                 return
               }
+            if (isAddonPacingStatus(result.code)) noteRateLimit(result.code)
             if (continuation.isActive) continuation.resume(result)
           }
         },
@@ -438,6 +445,8 @@ constructor(
                 continue
               }
 
+            if (isPacing()) return@withContext null
+
             val currentMatch =
               try {
                 val body = searchResponse.body
@@ -484,6 +493,7 @@ constructor(
             "${searchBase.removeSuffix("/")}/stream/${Uri.encode(matchedTrack.id)}?quality=LOSSLESS"
           val streamData = fetchStream(streamUrlReq)
           if (streamData != null) return@withContext streamData
+          if (isPacing()) return@withContext null
         }
       }
       null

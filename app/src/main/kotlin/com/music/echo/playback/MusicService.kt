@@ -6480,26 +6480,19 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           .getOrDefault(false)
         val canUseAddon = !isDataSaver && (preferExtensionAudio || audioQuality.permitsAddons())
 
-        val monoEnabled = dataStore.get(MonochromeSourceEnabledKey, false)
-        val saavnEnabled = dataStore.get(JioSaavnSourceEnabledKey, false)
-        if (canUseAddon && (extensionManager.hasEnabledAddons() || monoEnabled || saavnEnabled)) {
+        if (canUseAddon) {
           val extensionStream =
-            (if (extensionManager.hasEnabledAddons()) {
-              extensionManager.resolveStream(
-                knownTitle,
-                knownArtist,
-                knownDuration,
-                mediaId,
-                dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
-              )
-            } else null)
-              ?: ExtraAudioSources.resolveAsAddonStream(
-                title = knownTitle,
-                artist = knownArtist,
-                durationMs = knownDuration,
-                enableMonochrome = monoEnabled,
-                enableJioSaavn = saavnEnabled,
-              )
+            com.music.echo.extensions.resolveAddonWithinTimeout {
+              if (extensionManager.hasEnabledAddons()) {
+                extensionManager.resolveStream(
+                  knownTitle,
+                  knownArtist,
+                  knownDuration,
+                  mediaId,
+                  dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                )
+              } else null
+            }
           if (!isPreferredAddonGenerationCurrent(resolutionGeneration)) return@withContext null
           if (extensionStream != null) return@withContext extensionStream.url
         }
@@ -6516,6 +6509,8 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           .getOrNull()
           ?.streamUrl
           ?.takeIf { isPreferredAddonGenerationCurrent(resolutionGeneration) }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
       } catch (e: Exception) {
         timber.log.Timber.e(e, "Failed to get stream URL for Cast")
         null
@@ -9062,22 +9057,17 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                     ?: queueMeta?.duration?.takeIf { it > 0 }?.times(1000L)
 
                 extStream =
-                  (if (extensionManager.hasEnabledAddons()) {
-                    extensionManager.resolveStream(
-                      addonTitle,
-                      addonArtist,
-                      addonDuration,
-                      mediaId,
-                      dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
-                    )
-                  } else null)
-                    ?: ExtraAudioSources.resolveAsAddonStream(
-                      title = addonTitle,
-                      artist = addonArtist,
-                      durationMs = addonDuration,
-                      enableMonochrome = monoPreload,
-                      enableJioSaavn = saavnPreload,
-                    )
+                  com.music.echo.extensions.resolveAddonWithinTimeout {
+                    if (extensionManager.hasEnabledAddons()) {
+                      extensionManager.resolveStream(
+                        addonTitle,
+                        addonArtist,
+                        addonDuration,
+                        mediaId,
+                        dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                      )
+                    } else null
+                  }
                 // A pacing host pauses this prefetch too: the next song's head would only keep it
                 // pacing, and the song plays from YouTube meanwhile.
                 if (extStream == null && extensionManager.isPacing()) {

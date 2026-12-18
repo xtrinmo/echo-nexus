@@ -3,7 +3,9 @@ package com.music.echo.extensions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AddonResolutionTimeoutTest {
@@ -16,6 +18,14 @@ class AddonResolutionTimeoutTest {
       }
 
     assertNull(result)
+  }
+
+  @Test
+  fun onlyRateLimitStatusesActivatePacing() {
+    assertTrue(isAddonPacingStatus(429))
+    assertTrue(isAddonPacingStatus(503))
+    assertFalse(isAddonPacingStatus(500))
+    assertFalse(isAddonPacingStatus(404))
   }
 
   @Test
