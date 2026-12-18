@@ -289,6 +289,15 @@ jobs:
         name: Echo-Nexus-Arm64-Lite-APK
         path: dist
 
+    - name: Require production signing before publishing
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "$RELEASE_KEYSTORE_CONFIGURED" != "true" ]; then
+          echo "FAIL: refusing to publish a debug-signed APK; configure KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD."
+          exit 1
+        fi
+
     - name: Publish direct APK asset as Pre-release
       shell: bash
       run: |
@@ -318,11 +327,7 @@ jobs:
           echo "- Source commit: $GITHUB_SHA"
           echo "- Actions run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo
-          if [ "$RELEASE_KEYSTORE_CONFIGURED" = "true" ]; then
-            echo "- Signing: production release keystore (verified by the build job)."
-          else
-            echo "- Signing: DEBUG-SIGNED/FOSS CI key; this is a Pre-release, not a production-signed stable release."
-          fi
+          echo "- Signing: production release keystore (verified by the build job)."
           echo
           echo "## Install warning"
           echo
