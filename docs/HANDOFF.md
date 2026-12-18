@@ -13,7 +13,7 @@ Updated: 2026-12-18
 - Spotify WebView cleanup is scoped to Spotify origins; YouTube/Googlevideo origins are not targeted. Regression test: `SpotifyWebAuthIsolationTest`.
 - External add-on resolution has an 8-second overall coroutine deadline. OkHttp search/stream calls are async and cancelled with the coroutine; null falls through to YouTube. Timeout test: `AddonResolutionTimeoutTest`.
 - BeatThis/Silero model loading is deferred until an active Automix pair; player DataStore preferences are applied asynchronously; Coil has a non-blocking cached/default size; PoToken WebView prewarm is removed; Discord Room song lookup is suspendable and runs off Main.
-- Lite flavor omits ONNX Runtime at runtime, neural model assets, and custom-font selection; classical DSP remains. Two unreferenced legacy app model files were deleted.
+- Lite flavor has no ONNX Runtime compile dependency or ONNX implementation in its main/Lite source sets. BeatThis, Silero and stem separation live in full-only FOSS/GMS sources; Lite stubs preserve APIs and fall back to classical DSP/no-op behavior. Regression test: `LiteNeuralFallbackTest`. Neural model assets are excluded from Lite.
 - Redacted playback trace can be shared from Settings → System → Share playback trace. It records only event/source/result/elapsed/error-code fields.
 
 ## Known limitations / validation gates
@@ -35,7 +35,7 @@ Updated: 2026-12-18
 - Corrective change: share the existing `src/foss/kotlin` Cast stubs with the `lite` source set; move the full ONNX-backed `BeatTracker` into a shared full-only source directory used by `foss` and `gms`; add a public-API-compatible Lite implementation with no ONNX imports.
 - ONNX Runtime dependency is now flavor-scoped to `foss` and `gms`, not Lite. CI explicitly checks `arm64LiteDebugCompileClasspath` and fails if ONNX appears.
 - Last.fm credentials were removed from the Gradle source and are read from `LASTFM_API_KEY` / `LASTFM_SECRET` environment variables. No credential values are logged or committed.
-- Restored a main-branch-only Pre-release job: after APK verification and Android 15 arm64 emulator smoke, publish tag `v1.4.12-lite.1` with a direct `.apk` asset. Debug/FOSS signing is allowed and must be labelled.
+- The main-branch release job runs only after APK verification and Android 15 arm64 emulator smoke. It requires production signing and updates the existing stable `nexus-latest` Latest Release with one direct arm64 Lite APK; stale ABI APKs are removed.
 - The Run #113 compile errors and this correction are being tracked in Issue #17. This commit does not claim CI success or an APK until a passing run and uploaded APK are verified.
 
 
@@ -54,3 +54,11 @@ Updated: 2026-12-18
 - Emulator smoke failed before install/launch: Android SDK reported `Avd's CPU Architecture 'arm64' is not supported by the QEMU2 emulator on x86_64 host. System image must match the host architecture.` The previous workflow ran an arm64 system image on an x86_64 GitHub runner.
 - Corrective change: run the emulator smoke job on the native ARM64 `ubuntu-24.04-arm` hosted runner. The APK build and test jobs remain on the normal Linux runner.
 - No Release is claimed until a successful native ARM64 emulator smoke, PR merge and main-branch Pre-release job.
+
+
+## Run #120 source-boundary finding
+
+- Run [#120](https://github.com/xtrinmo/echo-nexus/actions/runs/50224922687) passed both app and playback Lite compile-classpath dependency checks.
+- The stricter source-set gate then found `StemSeparator.kt` still importing ONNX Runtime from `playback/src/main`. The full implementation is moved to `playback/src/full`; Lite receives an API-compatible no-op stub and a regression test.
+- Additional corrections: all playback-path add-on lookups are bounded and cancellable; the existing 429/503 pacing gate is wired to actual HTTP responses; manual add-on requests use cancellable OkHttp callbacks.
+- Latest Release publishing is aligned with the existing `nexus-latest` stable release, not a separate prerelease tag.

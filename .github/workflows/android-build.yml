@@ -24,6 +24,8 @@ jobs:
       STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
 
     steps:
     - name: Checkout Repository
@@ -303,7 +305,7 @@ jobs:
           exit 1
         fi
 
-    - name: Publish direct APK asset as Pre-release
+    - name: Update the stable Latest Release
       shell: bash
       run: |
         set -euo pipefail
@@ -318,11 +320,11 @@ jobs:
         size="$(stat -c '%s' "$asset")"
         human="$(du -h "$asset" | cut -f1)"
         digest="$(sha256sum "$asset" | awk '{print $1}')"
-        tag="v1.4.12-lite.1"
+        tag="nexus-latest"
         notes="$(mktemp)"
         trap 'rm -f "$notes"' EXIT
         {
-          echo "# Echo Nexus 1.4.12 — arm64-v8a Lite"
+          echo "# Echo Nexus — latest verified arm64-v8a Lite build"
           echo
           echo "- Version: 1.4.12 (versionCode 173)"
           echo "- Package: echo.music.iad1tya"
@@ -334,32 +336,39 @@ jobs:
           echo
           echo "- Signing: production release keystore (verified by the build job)."
           echo
+          echo "## Lite feature exclusions"
+          echo
+          echo "- Google Cast is unavailable in this no-GMS Lite build."
+          echo "- ONNX Runtime and neural BeatThis/Silero/stem-separation models are excluded. Classical DSP Automix analysis remains."
+          echo
           echo "## Install warning"
           echo
           echo "If an existing Echo installation is signed with a different certificate, Android will reject the update. Back up app data and downloads before uninstalling the old app; uninstalling may erase local app data."
           echo
-          echo "## Lite feature exclusions"
+          echo "## Phone verification"
           echo
-          echo "- Google Cast is unavailable in this no-GMS Lite build."
-          echo "- ONNX Runtime, BeatThis/Silero neural models, AI Automix and custom font selection are excluded. Classical DSP and core local/online music playback remain."
-          echo
-          echo "## Phone test script"
-          echo
-          echo "1. Install the APK on an Android 11–15 arm64-v8a phone."
-          echo "2. Open Search, search for a known song, and start online playback."
-          echo "3. Test play/pause, seek, next/previous, lyrics and queue."
-          echo "4. Lock the screen for 5 minutes; verify background playback and notification controls."
-          echo "5. Repeat on Wi-Fi and mobile data; watch for UI stalls, audio dropouts and crashes."
-          echo "6. Open Settings → System → Share playback trace if playback fails; ensure the trace contains no cookies, tokens or signed URLs."
+          echo "Install on Android 11–15 arm64-v8a. Test search, online playback, seek, queue, downloads, lyrics, background playback and notification controls on Wi-Fi and mobile data. Share the redacted playback trace if something fails."
           echo
           echo "## Download"
           echo
-          echo "- Direct APK asset: EchoNexus-arm64-v8a-Lite.apk"
+          echo "- [Direct APK download](https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$asset)"
         } > "$notes"
-        if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-          gh release upload "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --clobber
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "Echo Nexus 1.4.12 — arm64 Lite" --notes-file "$notes" --prerelease
-        else
-          gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --title "Echo Nexus 1.4.12 — arm64 Lite" --notes-file "$notes" --prerelease --target "$GITHUB_SHA"
+
+        if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+            --title "Echo Nexus — latest verified arm64 Lite build" \
+            --notes "Preparing release notes from the successful APK audit." --latest
         fi
-        echo "Published $tag — $asset — $human — SHA-256 $digest"
+
+        # Remove superseded APKs so the Latest Release has one unambiguous current target.
+        while IFS= read -r old_asset; do
+          if [[ "$old_asset" == *.apk && "$old_asset" != "$asset" ]]; then
+            gh release delete-asset "$tag" "$old_asset" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+        done < <(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+
+        gh release upload "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --clobber
+        gh release edit "$tag" --repo "$GITHUB_REPOSITORY" \
+          --title "Echo Nexus — latest verified arm64 Lite build" \
+          --notes-file "$notes" --latest
+        echo "Updated Latest Release $tag — $asset — $human — SHA-256 $digest"

@@ -1,12 +1,4 @@
-import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-
-val localProperties = Properties()
-val localPropertiesFile = rootProject.file("local.properties")
-
-if (localPropertiesFile.exists()) {
-  localProperties.load(localPropertiesFile.inputStream())
-}
 
 plugins {
   id("com.android.application")
@@ -49,17 +41,7 @@ android {
     val lastFmKey = System.getenv("LASTFM_API_KEY") ?: ""
     val lastFmSecret = System.getenv("LASTFM_SECRET") ?: ""
     buildConfigField("String", "LASTFM_API_KEY", "\"$lastFmKey\"")
-    buildConfigField("String", "LASTFM_SECRET", "\"$lastFmSecret\"")
-
-    // GitHub OAuth keys
-    val githubClientId =
-      localProperties.getProperty("GH_CLIENT_ID") ?: System.getenv("GH_CLIENT_ID") ?: ""
-    val githubClientSecret =
-      localProperties.getProperty("GH_CLIENT_SECRET") ?: System.getenv("GH_CLIENT_SECRET") ?: ""
-    buildConfigField("String", "GH_CLIENT_ID", "\"$githubClientId\"")
-    buildConfigField("String", "GH_CLIENT_SECRET", "\"$githubClientSecret\"")
-
-    buildConfigField(
+    buildConfigField("String", "LASTFM_SECRET", "\"$lastFmSecret\"")    buildConfigField(
       "String",
       "FLOW_NEURO_BASE_URL",
       project.findProperty("FLOW_NEURO_BASE_URL")?.toString()?.let { "\"$it\"" }
