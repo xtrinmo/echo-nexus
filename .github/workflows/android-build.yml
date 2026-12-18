@@ -6,21 +6,39 @@ on:
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
+    inputs:
+      publish_stable:
+        description: "Run the production-signing guard for a future stable release"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    name: Build Signed APK
+    name: Build arm64 Lite APK
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
 
     steps:
     - name: Checkout Repository
       uses: actions/checkout@v7
       with:
         submodules: recursive
+        fetch-depth: 0
 
     - name: Set up JDK 21
       uses: actions/setup-java@v6
@@ -34,28 +52,67 @@ jobs:
           gradle/libs.versions.toml
           .github/gradle-cache-key
 
+    - name: Cache Android NDK
+      uses: actions/cache@v6
+      with:
+        path: /usr/local/lib/android/sdk/ndk/28.2.13676358
+        key: ${{ runner.os }}-android-ndk-28.2.13676358
+
     - name: Setup Android NDK
       run: |
         yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
+        if [ ! -f "$ANDROID_HOME/ndk/28.2.13676358/source.properties" ]; then
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
+        fi
         echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
         test -f "$ANDROID_HOME/ndk/28.2.13676358/source.properties"
 
-    - name: Install Rust Android targets
-      run: |
-        rustup target add \
-          aarch64-linux-android \
-          armv7-linux-androideabi \
-          x86_64-linux-android \
-          i686-linux-android
+    - name: Cache Rust Cargo registry and ARM64 target
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          rust/target
+        key: ${{ runner.os }}-cargo-aarch64-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/**/Cargo.toml') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-aarch64-
 
-    - name: Build Rust JNI libraries for all Android ABIs
+    - name: Detect Rust source changes
+      id: rust-changes
+      shell: bash
+      run: |
+        set -euo pipefail
+        base="${{ github.event.pull_request.base.sha || github.event.before }}"
+        if [[ -z "$base" || "$base" == "0000000000000000000000000000000000000000" ]]; then
+          changed=true
+        elif git diff --quiet "$base" "$GITHUB_SHA" -- rust/; then
+          changed=false
+        else
+          changed=true
+        fi
+        echo "changed=$changed" >> "$GITHUB_OUTPUT"
+        echo "Rust source changed: $changed"
+
+    - name: Install Rust Android target (arm64 only)
+      run: rustup target add aarch64-linux-android
+
+    - name: Build Rust JNI libraries (only when Rust sources change)
+      if: steps.rust-changes.outputs.changed == 'true'
+      env:
+        ANDROID_ABIS: arm64-v8a
       run: bash rust/build_android.sh
 
+    - name: Reuse and SHA-verify committed ARM64 JNI libraries
+      if: steps.rust-changes.outputs.changed == 'false'
+      env:
+        ANDROID_ABIS: arm64-v8a
+        VERIFY_ONLY: '1'
+      run: bash rust/build_android.sh
     - name: Archive verified Rust JNI libraries and SHA-256 manifest
       uses: actions/upload-artifact@v7
       with:
-        name: Rust-Android-JNI-12-ABI
+        name: Rust-Android-JNI-arm64
         path: |
           audio-dsp/src/main/jniLibs/**/*.so
           usbaudio/src/main/jniLibs/**/*.so
@@ -83,13 +140,44 @@ jobs:
           fi
         done
 
+    - name: Compile arm64 Lite Kotlin first (fail fast; no R8)
+      run: |
+        chmod +x gradlew
+        ./gradlew --no-daemon --parallel --build-cache --max-workers=2 \
+          -Pkotlin.compiler.execution.strategy=in-process -PechoLite=true -PliteTestBuild=true \
+          :app:compileArm64LiteDebugKotlin
+
+    - name: Verify Lite compile classpath excludes ONNX Runtime
+      run: |
+        set -euo pipefail
+        ./gradlew --no-daemon --parallel --build-cache --max-workers=2 :app:dependencies --configuration arm64LiteDebugCompileClasspath | tee app-lite-compile-classpath.txt
+        ./gradlew --no-daemon --parallel --build-cache --max-workers=2 :playback:dependencies --configuration liteDebugCompileClasspath | tee playback-lite-compile-classpath.txt
+        if grep -Eiq 'onnxruntime|ai\.onnxruntime' app-lite-compile-classpath.txt playback-lite-compile-classpath.txt; then
+          echo "FAIL: ONNX Runtime leaked onto a Lite compile classpath"
+          exit 1
+        fi
+        if grep -R -nE 'ai\.onnxruntime|OrtEnvironment|OrtSession|OnnxTensor' app/src/main/kotlin app/src/lite/kotlin playback/src/main/kotlin playback/src/lite/kotlin 2>/dev/null; then
+          echo "FAIL: ONNX implementation remains in a main/Lite source set"
+          exit 1
+        fi
+        if grep -R -nE 'com\.google\.android\.gms\.cast|CastContext|RemoteMediaClient|CastSession' app/src/main/kotlin app/src/lite/kotlin playback/src/main/kotlin playback/src/lite/kotlin 2>/dev/null; then
+          echo "FAIL: GMS Cast implementation leaked into shared/Lite Kotlin sources"
+          exit 1
+        fi
+        for api in 'val isCasting:' 'val castPosition:' 'val castDuration:' 'val castIsPlaying:' 'val castIsBuffering:'; do
+          grep -Fq "$api" app/src/lite/kotlin/echo/music/iad1tya/playback/CastConnectionHandler.kt || { echo "FAIL: Lite Cast stub missing $api"; exit 1; }
+        done
+        grep -Fq 'BuildConfig.LITE_BUILD) return' app/src/main/kotlin/com/music/echo/playback/MusicService.kt || { echo "FAIL: Lite does not guard neural model loading"; exit 1; }
+        echo "PASS: Lite app/playback compile classpaths exclude ONNX; shared/Lite source contains no GMS Cast implementation; Cast API stubs and Lite neural guard are present."
+
     - name: Run Required Unit Tests
       run: |
         chmod +x gradlew
-        ./gradlew --continue --stacktrace --console=plain \
+        ./gradlew --continue --stacktrace --console=plain --parallel --build-cache --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process -PechoLite=true -PliteTestBuild=true \
           :core:testDebugUnitTest \
           :lyrics:testDebugUnitTest \
-          :app:testUniversalGmsDebugUnitTest
+          :playback:testLiteDebugUnitTest \
+          :app:testArm64LiteDebugUnitTest
 
     - name: Summarize Unit Test Results
       if: always()
@@ -138,173 +226,154 @@ jobs:
         if-no-files-found: warn
         retention-days: 14
 
-    - name: Decode Keystore
-      if: ${{ env.KEYSTORE_BASE64 != '' }}
-      env:
-        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      run: |
-        echo "$KEYSTORE_BASE64" | base64 -d > keystore.jks
-
-    - name: Build Release APK
-      if: ${{ env.KEYSTORE_BASE64 != '' }}
-      env:
-        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-      run: |
-        chmod +x gradlew
-        ./gradlew assembleUniversalGmsRelease
-
-    - name: Build per-ABI Release APKs (debug-signed, minified)
-      if: ${{ env.KEYSTORE_BASE64 == '' }}
-      env:
-        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      run: |
-        mkdir -p "$HOME/.android"
-        keytool -genkeypair \
-          -keystore "$HOME/.android/debug.keystore" \
-          -storepass android \
-          -alias androiddebugkey \
-          -keypass android \
-          -dname "CN=Android Debug,O=Android,C=US" \
-          -keyalg RSA \
-          -validity 10000
-        chmod +x gradlew
-        # Compile release variants serially: parallel Kotlin compiler daemons
-        # exhausted the GitHub runner heap when four ABI variants compiled together.
-        # Revalidate cached Maven metadata and retry resolution against configured repositories.
-        ./gradlew --no-daemon --max-workers=1 --refresh-dependencies --info \
-          -Pkotlin.compiler.execution.strategy=in-process \
-          assembleArm64FossRelease \
-          assembleArmeabiFossRelease \
-          assembleX86_64FossRelease \
-          assembleUniversalFossRelease
-
-    - name: Verify APK count, size, SHA-256, signatures and ABI contents
-      shell: bash
+    - name: Build arm64 Lite TEST APK (debug signed; skip R8/minify)
       run: |
         set -euo pipefail
-        exec > >(tee -a "$GITHUB_STEP_SUMMARY") 2>&1
+        mkdir -p "$HOME/.android"
+        if [ ! -f "$HOME/.android/debug.keystore" ]; then
+          keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android \
+            -alias androiddebugkey -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -validity 10000
+        fi
+        chmod +x gradlew
+        ./gradlew --no-daemon --parallel --build-cache --max-workers=2 \
+          -Pkotlin.compiler.execution.strategy=in-process -PechoLite=true -PliteTestBuild=true \
+          assembleArm64LiteDebug
 
-        echo "## APK verification"
-        mapfile -t APK_FILES < <(find app/build/outputs/apk -type f -name '*.apk' -print | sort)
-        if [ "${#APK_FILES[@]}" -ne 4 ]; then
-          echo "FAIL: expected exactly 4 APKs, found ${#APK_FILES[@]}"
-          printf '%s\n' "${APK_FILES[@]}"
+    - name: Upload built APK for diagnostic inspection
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: Echo-Nexus-Arm64-Lite-APK-Diagnostic
+        path: app/build/outputs/apk/**/*.apk
+        if-no-files-found: ignore
+        retention-days: 3
+
+    - name: Verify arm64 Lite APK (package, ABI, models, signature, SHA-256)
+      shell: bash
+      run: |
+        set -Eeuo pipefail
+        trap 'echo "VERIFY FAIL at line $LINENO: $BASH_COMMAND"' ERR
+        mapfile -t APK_FILES < <(find app/build/outputs/apk -type f -name "*.apk" -print | sort)
+        echo "APK files discovered: ${#APK_FILES[@]}"
+        printf '%s\n' "${APK_FILES[@]}"
+        if [ "${#APK_FILES[@]}" -ne 1 ]; then
+          echo "FAIL: expected exactly one APK in this single-variant build"
           exit 1
+        fi
+        apk="${APK_FILES[0]}"
+        echo "APK path: $apk"
+        echo "APK size: $(stat -c '%s' "$apk") bytes"
+        entries="$(unzip -Z1 "$apk")"
+        echo "Native library entries:"
+        printf '%s\n' "$entries" | grep '^lib/' || true
+        actual_abis="$(printf '%s\n' "$entries" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u)"
+        echo "Detected ABIs: [$actual_abis]"
+        if [ "$actual_abis" != "arm64-v8a" ]; then
+          echo "FAIL: expected only arm64-v8a native libraries"
+          exit 1
+        fi
+        for lib in libecho_dsp.so libusbaudio_driver.so libecho_metadata.so; do
+          if ! printf '%s\n' "$entries" | grep -Fxq "lib/arm64-v8a/$lib"; then
+            echo "FAIL: missing native library $lib"
+            exit 1
+          fi
+        done
+        if printf '%s\n' "$entries" | grep -Eq '(^|/)libonnxruntime\.so$|^assets/(beatthis|silero)/'; then
+          echo "FAIL: Lite APK contains ONNX runtime or neural model assets"
+          exit 1
+        fi
+        dex_count=0
+        while IFS= read -r dex; do
+          [ -n "$dex" ] || continue
+          dex_count=$((dex_count + 1))
+          if unzip -p "$apk" "$dex" | strings | grep -Fq "ai/onnxruntime"; then
+            echo "FAIL: ONNX Runtime bytecode present in $dex"
+            exit 1
+          fi
+        done < <(printf '%s\n' "$entries" | grep -E '^classes([0-9]+)?[.]dex$' || true)
+        echo "DEX files checked: $dex_count"
+
+        AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
+        test -x "$AAPT"
+        BADGING="$("$AAPT" dump badging "$apk")"
+        echo "APK package metadata: $(printf '%s\n' "$BADGING" | grep '^package:')"
+        if ! printf '%s\n' "$BADGING" | grep -Fq "package: name='echo.music.iad1tya'"; then
+          echo "FAIL: wrong package name"; exit 1
+        fi
+        if ! printf '%s\n' "$BADGING" | grep -Fq "versionCode='174' versionName='1.4.12-lite.1'"; then
+          echo "FAIL: wrong version code/name"; exit 1
         fi
 
         APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
-        if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
-          echo "FAIL: Android apksigner not found under $ANDROID_HOME/build-tools"
+        test -x "$APKSIGNER"
+        SIGNATURE="$("$APKSIGNER" verify --verbose --print-certs "$apk" 2>&1)"
+        printf '%s\n' "$SIGNATURE"
+        CERT_SHA256="$(printf '%s\n' "$SIGNATURE" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+        if [ -z "$CERT_SHA256" ]; then
+          echo "FAIL: certificate SHA-256 fingerprint missing"
           exit 1
         fi
-        echo "apksigner: $APKSIGNER"
-        echo "APK count: ${#APK_FILES[@]} (expected 4)"
 
-        for apk in "${APK_FILES[@]}"; do
-          rel="${apk#app/build/outputs/apk/}"
-          case "$rel" in
-            arm64Foss/*) expected_abis=(arm64-v8a) ;;
-            armeabiFoss/*) expected_abis=(armeabi-v7a) ;;
-            x86_64Foss/*) expected_abis=(x86_64) ;;
-            universalFoss/*) expected_abis=(arm64-v8a armeabi-v7a x86_64 x86) ;;
-            *)
-              echo "FAIL: unexpected APK variant path: $rel"
-              exit 1
-              ;;
-          esac
+        mkdir -p dist
+        cp "$apk" dist/Echo-Nexus-Lite-arm64-v8a-TEST.apk
+        APK_SIZE="$(stat -c '%s' dist/Echo-Nexus-Lite-arm64-v8a-TEST.apk)"
+        APK_SHA256="$(sha256sum dist/Echo-Nexus-Lite-arm64-v8a-TEST.apk | awk '{print $1}')"
+        {
+          echo "package=echo.music.iad1tya"
+          echo "version=1.4.12-lite.1"
+          echo "version_code=174"
+          echo "abi=arm64-v8a"
+          echo "signing=Android debug test certificate"
+          echo "certificate_sha256=$CERT_SHA256"
+          echo "size_bytes=$APK_SIZE"
+          echo "sha256=$APK_SHA256"
+          echo "source_commit=$GITHUB_SHA"
+          echo "actions_run=https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        } > dist/release-metadata.txt
+        echo "APK size bytes: $APK_SIZE"
+        echo "APK SHA-256: $APK_SHA256"
+        echo "APK package/version: echo.music.iad1tya / 1.4.12-lite.1 (174)"
+        echo "APK ABI: arm64-v8a only"
+        echo "Signing: Android debug test certificate"
+        echo "Certificate SHA-256: $CERT_SHA256"
+        echo "PASS: Lite APK verified; ONNX runtime/models absent."
 
-          size="$(stat -c '%s' "$apk")"
-          human_size="$(du -h "$apk" | cut -f1)"
-          digest="$(sha256sum "$apk" | awk '{print $1}')"
-          echo
-          echo "### $rel"
-          echo "- Size: $size bytes ($human_size)"
-          echo "- SHA-256: $digest"
-
-          listing="$(mktemp)"
-          unzip -l "$apk" > "$listing"
-          actual_abis="$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u | tr '\n' ' ' | sed 's/ $//')"
-          expected_abi_list="$(printf '%s\n' "${expected_abis[@]}" | sort | tr '\n' ' ' | sed 's/ $//')"
-          if [ "$actual_abis" != "$expected_abi_list" ]; then
-            echo "FAIL: $rel ABI directories are [$actual_abis], expected [$expected_abi_list]"
-            rm -f "$listing"
-            exit 1
-          fi
-          echo "- ABI directories: $actual_abis"
-          for abi in "${expected_abis[@]}"; do
-            for lib in libecho_dsp.so libusbaudio_driver.so libecho_metadata.so; do
-              if ! grep -Eq "[[:space:]]lib/$abi/$lib$" "$listing"; then
-                echo "FAIL: $rel missing lib/$abi/$lib"
-                rm -f "$listing"
-                exit 1
-              fi
-              echo "- ABI verified: $abi / $lib"
-            done
-          done
-          rm -f "$listing"
-
-          echo '#### Android signature verification'
-          "$APKSIGNER" verify --verbose --print-certs "$apk"
-        done
-
-        echo
-        echo "## APK size analysis (largest entries; no extraction)"
-        python3 - "${APK_FILES[@]}" <<'PY'
-        import sys, zipfile
-        from collections import defaultdict
-
-        for path in sys.argv[1:]:
-            print(f"\n### {path}")
-            totals = defaultdict(lambda: [0, 0])
-            with zipfile.ZipFile(path) as zf:
-                entries = [i for i in zf.infolist() if not i.is_dir()]
-                for item in entries:
-                    category = item.filename.split("/", 1)[0]
-                    totals[category][0] += item.file_size
-                    totals[category][1] += item.compress_size
-                print(f"Entries: {len(entries)}")
-                print("Largest entries by uncompressed size (uncompressed / compressed):")
-                for item in sorted(entries, key=lambda x: x.file_size, reverse=True)[:15]:
-                    print(f"  {item.file_size:>12,} / {item.compress_size:>12,} bytes  {item.filename}")
-                print("Top-level content totals (uncompressed / compressed):")
-                for category, sizes in sorted(totals.items(), key=lambda kv: kv[1][0], reverse=True):
-                    print(f"  {sizes[0]:>12,} / {sizes[1]:>12,} bytes  {category}/")
-        PY
-
-        echo
-        echo "PASS: exactly four APKs; required ABI/native libraries present; apksigner verified every APK."
-        echo "APK size breakdown recorded above; review largest entries before deciding whether size reduction is warranted."
-
-    - name: Upload per-ABI APKs
+    - name: Upload arm64 Lite APK
       uses: actions/upload-artifact@v7
       with:
-        name: Echo-Nexus-APKs
-        path: app/build/outputs/apk/**/*.apk
-
+        name: Echo-Nexus-Arm64-Lite-APK
+        path: dist/*
+        if-no-files-found: error
+        retention-days: 14
 
   runtime-smoke:
-    name: Install and launch universal APK on Android emulator
+    name: Install and launch arm64 Lite APK on Android emulator
     needs: build
-    runs-on: ubuntu-latest
+    # The Android 15 system image is arm64-v8a; it must run on an ARM64 host.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
     - name: Checkout Repository
       uses: actions/checkout@v7
 
-    - name: Download verified APKs
+    - name: Download verified arm64 Lite APK
       uses: actions/download-artifact@v7
       with:
-        name: Echo-Nexus-APKs
+        name: Echo-Nexus-Arm64-Lite-APK
         path: dist
 
-    - name: Enable KVM group permissions
+    - name: Grant runner access to KVM device
       run: |
-        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-        sudo udevadm control --reload-rules
-        sudo udevadm trigger --name-match=kvm
+        set -euo pipefail
+        if [ ! -e /dev/kvm ]; then
+          echo "FAIL: native ARM64 runner does not expose /dev/kvm"
+          exit 1
+        fi
+        sudo chmod 0666 /dev/kvm
+        ls -l /dev/kvm
+        test -r /dev/kvm
+        test -w /dev/kvm
 
     - name: Verify KVM device availability
       run: |
@@ -322,7 +391,7 @@ jobs:
       with:
         api-level: 35
         target: google_apis
-        arch: x86_64
+        arch: arm64-v8a
         profile: pixel_2
         disable-animations: true
         script: sh scripts/android-emulator-smoke.sh
@@ -335,131 +404,122 @@ jobs:
         if-no-files-found: ignore
         retention-days: 14
 
-  release:
-    name: Publish Release
-    needs: build
-    if: github.event_name != 'pull_request'
+
+  publish-test-prerelease:
+    name: Publish debug-signed Lite TEST pre-release
+    needs: [build, runtime-smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
+    timeout-minutes: 15
     steps:
-    - name: Require production release keystore
-      env:
-        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      shell: bash
-      run: |
-        if [ -z "$KEYSTORE_BASE64" ]; then
-          echo "FAIL: production release keystore is not configured."
-          echo "Refusing to publish debug-signed APKs."
-          exit 1
-        fi
-
-    - name: Download built APKs
+    - name: Download verified arm64 Lite TEST APK
       uses: actions/download-artifact@v7
       with:
-        name: Echo-Nexus-APKs
+        name: Echo-Nexus-Arm64-Lite-APK
         path: dist
 
-    - name: Generate verified release notes and publish four APK assets
+    - name: Publish versioned test pre-release (never touch nexus-latest)
+      shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-        RELEASE_KEYSTORE_CONFIGURED: ${{ secrets.KEYSTORE_BASE64 != '' }}
+      run: |
+        set -euo pipefail
+        tag="v1.4.12-lite.1"
+        apk="dist/Echo-Nexus-Lite-arm64-v8a-TEST.apk"
+        meta="dist/release-metadata.txt"
+        test -s "$apk"
+        test -s "$meta"
+        value() { sed -n "s/^$1=//p" "$meta" | head -n 1; }
+        size="$(value size_bytes)"
+        digest="$(value sha256)"
+        cert="$(value certificate_sha256)"
+        package="$(value package)"
+        version="$(value version)"
+        abi="$(value abi)"
+        test "$package" = "echo.music.iad1tya"
+        test "$version" = "1.4.12-lite.1"
+        test "$abi" = "arm64-v8a"
+        test "$digest" = "$(sha256sum "$apk" | awk '{print $1}')"
+        if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          echo "FAIL: $tag already exists; refusing to overwrite an existing release."
+          exit 1
+        fi
+        notes="$(mktemp)"
+        trap 'rm -f "$notes"' EXIT
+        {
+          echo "# Echo Nexus Lite arm64 TEST build (debug signed)"
+          echo
+          echo "- Version: $version (versionCode 174)"
+          echo "- Package: $package"
+          echo "- ABI: $abi only"
+          echo "- Signing: Android debug test certificate (NOT production)"
+          echo "- Certificate SHA-256: $cert"
+          echo "- APK size: $size bytes"
+          echo "- APK SHA-256: $digest"
+          echo "- Source commit: $GITHUB_SHA"
+          echo "- Actions run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo
+          echo "## Lite build scope"
+          echo
+          echo "- Google Cast is unavailable in this no-GMS Lite build."
+          echo "- ONNX Runtime, BeatThis/Silero neural inference and neural stem-separation models are excluded. Classical DSP beat analysis and Automix fallback remain."
+          echo
+          echo "## Important install and data warning"
+          echo
+          echo "This test APK is signed with a debug certificate. Android will not install it as an update over an existing production-signed Echo Nexus app. Uninstall the old app before installing this test build. **Uninstalling can erase app data and downloaded music/files. Back up anything important first.**"
+          echo
+          echo "Future test builds may use a different ephemeral debug certificate and may also require uninstalling this test build."
+          echo
+          echo "## Direct download"
+          echo
+          echo "- https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/Echo-Nexus-Lite-arm64-v8a-TEST.apk"
+        } > "$notes"
+        gh release create "$tag" "$apk" --repo "$GITHUB_REPOSITORY" \
+          --title "Echo Nexus Lite arm64 TEST build (debug signed)" \
+          --notes-file "$notes" --target "$GITHUB_SHA" --prerelease
+        body="$(cat <<EOF
+        Published the verified **Echo Nexus Lite arm64 TEST build (debug signed)**.
+        
+        Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag
+        Direct APK: https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/Echo-Nexus-Lite-arm64-v8a-TEST.apk
+        
+        Size: $size bytes
+        SHA-256: $digest
+        Certificate SHA-256: $cert
+        Package: $package
+        Version: $version (174)
+        ABI: $abi
+        Source: $GITHUB_SHA
+        Actions: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+        
+        Debug-signed test build only; not stable/production. Uninstalling an older app may erase local data and downloads—back them up first.
+        EOF
+        )"
+        gh issue comment 17 --repo "$GITHUB_REPOSITORY" --body "$body"
+
+  stable-release-signing-guard:
+    name: Stable release production-signing guard (manual only)
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_stable == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+    steps:
+    - name: Require production signing configuration
       shell: bash
       run: |
         set -euo pipefail
-        TAG="nexus-latest"
-        mapfile -t APK_FILES < <(find dist -type f -name '*.apk' -print | sort)
-        if [ "${#APK_FILES[@]}" -ne 4 ]; then
-          echo "FAIL: expected exactly four audited APKs from Echo-Nexus-APKs; found ${#APK_FILES[@]}"
-          printf '%s\\n' "${APK_FILES[@]}"
-          exit 1
-        fi
-
-        declare -A LABEL=(
-          [arm64]="arm64-v8a"
-          [armeabi]="armeabi-v7a"
-          [x86_64]="x86_64"
-          [universal]="universal"
-        )
-        declare -A DEVICE=(
-          [arm64]="Modern 64-bit ARM Android phones/tablets"
-          [armeabi]="Older 32-bit ARM Android devices"
-          [x86_64]="x86_64 Android emulators and compatible ChromeOS devices"
-          [universal]="Most Android devices; largest download, use if unsure"
-        )
-        declare -A SEEN=()
-        NOTES="$(mktemp)"
-        trap 'rm -f "$NOTES"' EXIT
-
-        {
-          echo "# Echo Nexus — latest verified build"
-          echo
-          echo "- **Source commit:** [${GITHUB_SHA}](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})"
-          echo "- **Build:** GitHub Actions run [${GITHUB_RUN_ID}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
-          echo "- **Verification:** release job only runs after the build job succeeds, including the exact-four-APK, ABI/native-library and Android signature audit."
-          echo
-          if [ "$RELEASE_KEYSTORE_CONFIGURED" = "true" ]; then
-            echo "> **Signing:** configured release keystore was used. Verify the certificate fingerprint against the project's trusted release-key record before installing/upgrading."
-          else
-            echo "> **WARNING — DEBUG-SIGNED:** no `KEYSTORE_BASE64` release keystore secret was configured. These APKs are CI debug-signed, not production/release-key signed. They may not update an installation signed with a different key. Back up app data before uninstalling any conflicting installation."
-          fi
-          echo
-          echo "## APK downloads"
-          echo
-          echo "| Asset | Device target | Size | SHA-256 |"
-          echo "|---|---|---:|---|"
-        } > "$NOTES"
-
-        if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --title "Echo Nexus — latest verified build" \
-            --notes "Preparing release notes from the successful APK audit." --latest
-        fi
-
-        for apk in "${APK_FILES[@]}"; do
-          base="$(basename "$apk")"
-          key=""
-          case "$base" in
-            *arm64*) key="arm64" ;;
-            *armeabi*) key="armeabi" ;;
-            *x86_64*) key="x86_64" ;;
-            *universal*) key="universal" ;;
-            *) echo "FAIL: cannot classify APK filename: $base"; exit 1 ;;
-          esac
-          if [ -n "${SEEN[$key]:-}" ]; then
-            echo "FAIL: duplicate APK variant: $key"
-            exit 1
-          fi
-          SEEN[$key]=1
-          asset="EchoNexus-${LABEL[$key]}.apk"
-          cp "$apk" "$asset"
-          bytes="$(stat -c '%s' "$asset")"
-          human="$(du -h "$asset" | cut -f1)"
-          digest="$(sha256sum "$asset" | awk '{print $1}')"
-          echo "| [${asset}](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${asset}) | ${DEVICE[$key]} | ${human} (${bytes} bytes) | $digest |" >> "$NOTES"
-          echo "Uploading $asset — $human — SHA-256 $digest"
-          gh release upload "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --clobber
-        done
-
-        for key in arm64 armeabi x86_64 universal; do
-          if [ -z "${SEEN[$key]:-}" ]; then
-            echo "FAIL: required APK variant missing: $key"
+        for key in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+          if [ -z "${!key}" ]; then
+            echo "FAIL: stable release requires production signing secret $key."
             exit 1
           fi
         done
-
-        {
-          echo
-          echo "## Installation guidance"
-          echo
-          echo "- Choose **arm64-v8a** for most modern Android phones."
-          echo "- Choose **armeabi-v7a** only for older 32-bit ARM devices."
-          echo "- Choose **x86_64** for x86_64 emulators/compatible ChromeOS devices."
-          echo "- Choose **universal** if unsure; it supports the broadest ABI range but is the largest download."
-          echo
-          echo "All four files are separate APK assets; no ZIP bundle is required."
-        } >> "$NOTES"
-
-        gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
-          --title "Echo Nexus — latest verified build" \
-          --notes-file "$NOTES" --latest
+        echo "PASS: production signing secrets are configured. Stable publishing remains a separate explicit workflow; this TEST pre-release never changes nexus-latest."
