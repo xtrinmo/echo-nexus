@@ -89,6 +89,8 @@ android {
       dimension = "variant"
       buildConfigField("Boolean", "CAST_AVAILABLE", "false")
       buildConfigField("Boolean", "LITE_BUILD", "true")
+      versionCode = 174
+      versionName = "1.4.12-lite.1"
     }
 
     create("universal") {
@@ -170,7 +172,7 @@ android {
     }
     debug {
       // The island matches the exact package name, so no suffix for vivo builds.
-      applicationIdSuffix = if (vivoIslandPackage == null) ".debug" else null
+      applicationIdSuffix = if (vivoIslandPackage == null && !project.hasProperty("liteTestBuild")) ".debug" else null
       isDebuggable = true
       signingConfig = signingConfigs.getByName("debug")
       buildConfigField("String", "ARCHITECTURE", "\"debug\"")

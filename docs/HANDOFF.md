@@ -4,9 +4,9 @@ Updated: 2026-12-18
 
 ## Current delivery target
 - Repository: `xtrinmo/echo-nexus`
-- Package/version: `echo.music.iad1tya`, `1.4.12` / versionCode `173`
+- Package/version: `echo.music.iad1tya`, `1.4.12-lite.1` / versionCode `174` (Lite only)
 - Deliverable: arm64-v8a FOSS Lite APK for Android 11–15 budget/mid-range phones.
-- Build task: `./gradlew assembleArm64LiteRelease`
+- Build task: `./gradlew assembleArm64LiteDebug -PliteTestBuild=true -PechoLite=true` (debug-signed test APK; no R8/minify)
 - Issue #17 remains open as the permanent handoff log.
 
 ## Implemented on the current fix branch
@@ -18,14 +18,14 @@ Updated: 2026-12-18
 
 ## Known limitations / validation gates
 - Built-in Monochrome/JioSaavn adapters are not used by the normal bounded online playback route yet; YouTube is preferred rather than risking a blocking synchronous request.
-- CI must prove Lite variant matching, APK build, arm64-only contents, ONNX/model absence, signature, size and SHA-256. No successful run is claimed yet.
+- CI must prove Lite variant matching, APK build, arm64-only contents, ONNX/model absence, debug certificate fingerprint, size and SHA-256, then Android 15 ARM64 emulator smoke. Do not claim a release until the Pre-release asset is present.
 - Android emulator smoke is not a substitute for real-device/network playback. The user's TECNO Spark 10C must confirm online playback, downloads, Spotify-connected playback, add-on settings, background/lock-screen playback and lag.
-- A debug-signed APK may require uninstalling an older differently signed app; back up app data/downloads first. Production release remains guarded by the required signing secrets.
+- A debug-signed APK cannot update a production-signed install. Uninstall the old app before installing the TEST build; uninstalling can erase app data and downloads, so back them up first. Future test APKs may also use a different debug certificate. Stable release remains behind the production signing guard.
 
 ## Active work
 - Fix branch: `fix/echo-nexus-lite-delivery`
 - Pull request [#25](https://github.com/xtrinmo/echo-nexus/pull/25) is open; PR #23 was closed unmerged.
-- Latest CI run [#95](https://github.com/xtrinmo/echo-nexus/actions/runs/50181858309) is queued after the final Lite dependency adjustment; earlier run [#92](https://github.com/xtrinmo/echo-nexus/actions/runs/50181688115) is still in progress on an earlier commit.
+- Latest CI run [#125](https://github.com/xtrinmo/echo-nexus/actions/runs/50227243776) on `0087bd8` passed the Lite compile-classpath gate and required unit tests. Uploaded JUnit reports contain 385 tests, 0 failures, 0 errors and 6 skips. APK build/verification and emulator smoke were still running when this handoff update was prepared.
 - Do not claim an APK exists until the verified Actions artifact is present and its package, ABI, size, SHA-256 and signing are recorded.
 
 
@@ -35,7 +35,7 @@ Updated: 2026-12-18
 - Corrective change: share the existing `src/foss/kotlin` Cast stubs with the `lite` source set; move the full ONNX-backed `BeatTracker` into a shared full-only source directory used by `foss` and `gms`; add a public-API-compatible Lite implementation with no ONNX imports.
 - ONNX Runtime dependency is now flavor-scoped to `foss` and `gms`, not Lite. CI explicitly checks `arm64LiteDebugCompileClasspath` and fails if ONNX appears.
 - Last.fm credentials were removed from the Gradle source and are read from `LASTFM_API_KEY` / `LASTFM_SECRET` environment variables. No credential values are logged or committed.
-- The main-branch release job runs only after APK verification and Android 15 arm64 emulator smoke. It requires production signing and updates the existing stable `nexus-latest` Latest Release with one direct arm64 Lite APK; stale ABI APKs are removed.
+- The main-branch release job runs only after APK verification and Android 15 ARM64 emulator smoke. It creates the separate `v1.4.12-lite.1` debug-signed Pre-release and posts the direct APK URL to Issue #17. It never modifies `nexus-latest`. Stable publishing remains guarded by `KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`.
 - The Run #113 compile errors and this correction are being tracked in Issue #17. This commit does not claim CI success or an APK until a passing run and uploaded APK are verified.
 
 
@@ -68,3 +68,16 @@ Updated: 2026-12-18
 
 - Run [#123](https://github.com/xtrinmo/echo-nexus/actions/runs/50225735553) confirmed Rust ARM64 JNI compilation and artifact creation, then caught a malformed line in `app/build.gradle.kts`: removing unused GitHub OAuth fields had joined the Last.fm secret declaration to the Flow Neuro BuildConfig declaration.
 - Corrected the newline and removed the now-unused synchronous ExtraAudioSources import. The run failed before dependency gates or tests; no APK was produced.
+
+
+## Lite TEST delivery pipeline (2026-12-18)
+
+- The Lite TEST artifact is intentionally debug-signed and is not a stable/production release. Tag: `v1.4.12-lite.1`; title: **Echo Nexus Lite arm64 TEST build (debug signed)**.
+- Lite flavor version is `1.4.12-lite.1` / versionCode `174`; package remains `echo.music.iad1tya` so installation requires uninstalling any production-signed copy first. This may erase app data and downloaded files; back them up first.
+- PR CI order: compile `:app:compileArm64LiteDebugKotlin` first, required unit tests second, debug APK assembly third. No R8/minify step is used for this TEST APK.
+- Emulator smoke is a separate ARM64 runner job after the APK artifact has been uploaded; it does not block the APK upload step.
+- Gradle task-output/build cache, Rust Cargo cache, Android NDK cache and Robolectric cache are enabled. Rust source diffs trigger a Rust build; otherwise committed ARM64 JNI libraries are verified in place (ELF architecture, JNI exports, SHA-256) without recompilation.
+- `org.gradle.configuration-cache` is deliberately not enabled until plugin compatibility is proven; `--parallel` and `--build-cache` are used.
+- The Lite manifest overlay removes Google Cast provider metadata and the Cast reconnection service. Lite Cast API stubs remain in place for the shared playback path.
+- Stable production signing remains a separate manual gate. This workflow never moves or overwrites `nexus-latest`.
+- Local environment limitation: this sandbox cannot resolve GitHub over the network and has no checked-out Android project/SDK, so a local Android APK build cannot be claimed. CI is the Android compiler/emulator verifier.
