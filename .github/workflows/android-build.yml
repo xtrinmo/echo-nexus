@@ -216,7 +216,8 @@ jobs:
   runtime-smoke:
     name: Install and launch arm64 Lite APK on Android emulator
     needs: build
-    runs-on: ubuntu-latest
+    # The Android 15 system image is arm64-v8a; it must run on an ARM64 host.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
     - name: Checkout Repository

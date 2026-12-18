@@ -45,3 +45,12 @@ Updated: 2026-12-18
 - Lite BeatTracker now compiles without ONNX imports; Run #114 reported no BeatTracker/OrtSession compiler errors.
 - The same run still failed because adding `src/foss/kotlin` as an additional Java source directory did not make the Kotlin Cast stubs visible to the Lite Kotlin compilation. The unresolved symbols remained `CastConnectionHandler` and `CastButton`.
 - Follow-up: copy the existing FOSS no-op Cast API sources into the actual `src/lite/kotlin` source set. No Google Cast/GMS dependency is added; the GMS implementation remains unchanged.
+
+
+## Run #115 emulator-host correction
+
+- Run [#115](https://github.com/xtrinmo/echo-nexus/actions/runs/50201135430) passed: Lite compile-classpath contains zero ONNX Runtime references; required unit tests passed; arm64 Lite Release APK built, verified and uploaded.
+- Verified APK metadata from the build log: package `echo.music.iad1tya`, version `1.4.12` (versionCode 173), minSdk 26, targetSdk 36, ABI arm64-v8a, size 61,563,090 bytes, SHA-256 `0c0e652fd8b9a4693832f47c244cb35f72b9fbaad8c457b782b346ee38d8ed28`. It is debug/FOSS-signed (Android Debug certificate SHA-256 `4e4ff1995fae475f59bd8e7da1e15e5f8e80e2272611945c7eecb7c44848551e`). Build verification found DSP native libraries and no ONNX runtime/model assets.
+- Emulator smoke failed before install/launch: Android SDK reported `Avd's CPU Architecture 'arm64' is not supported by the QEMU2 emulator on x86_64 host. System image must match the host architecture.` The previous workflow ran an arm64 system image on an x86_64 GitHub runner.
+- Corrective change: run the emulator smoke job on the native ARM64 `ubuntu-24.04-arm` hosted runner. The APK build and test jobs remain on the normal Linux runner.
+- No Release is claimed until a successful native ARM64 emulator smoke, PR merge and main-branch Pre-release job.
