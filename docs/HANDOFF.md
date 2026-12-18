@@ -25,7 +25,7 @@ Updated: 2026-12-18
 ## Active work
 - Fix branch: `fix/echo-nexus-lite-delivery`
 - Pull request [#25](https://github.com/xtrinmo/echo-nexus/pull/25) is open; PR #23 was closed unmerged.
-- Latest CI run [#125](https://github.com/xtrinmo/echo-nexus/actions/runs/50227243776) on `0087bd8` passed the Lite compile-classpath gate and required unit tests. Uploaded JUnit reports contain 385 tests, 0 failures, 0 errors and 6 skips. APK build/verification and emulator smoke were still running when this handoff update was prepared.
+- Run [#125](https://github.com/xtrinmo/echo-nexus/actions/runs/50227243776) passed compile-classpath and all 385 unit tests (0 failures, 0 errors, 6 skips), then was cancelled during the old Release/R8 APK build when the fast debug workflow was pushed. Run [#127](https://github.com/xtrinmo/echo-nexus/actions/runs/50229380663) passed Lite Kotlin compilation, classpath/source boundary checks and all 385 unit tests; debug APK assembly succeeded, but the first APK verification script failed. The APK was built but not uploaded to the normal delivery artifact. The next run adds an always-uploaded diagnostic APK artifact and line-level failure tracing.
 - Do not claim an APK exists until the verified Actions artifact is present and its package, ABI, size, SHA-256 and signing are recorded.
 
 
@@ -88,3 +88,11 @@ Updated: 2026-12-18
 - Run [#126](https://github.com/xtrinmo/echo-nexus/actions/runs/50229225074) failed before job creation (zero jobs). The workflow-level shell here-document delimiter was not indented inside the YAML `run: |` block, so the YAML block ended early.
 - Corrective change: indent the complete issue-comment here-document inside the block scalar. Also normalize shell `printf` newline escapes and grep regular-expression escapes in the APK verification/static audit steps.
 - This was a workflow syntax failure, not a Kotlin, unit-test, or APK failure. No APK was produced by Run #126.
+
+
+## Run #127 APK verification failure (2026-12-18)
+
+- Run [#127](https://github.com/xtrinmo/echo-nexus/actions/runs/50229380663) completed Kotlin compile, dependency/source boundary checks and required tests successfully. Test report: 385 tests, 0 failures, 0 errors, 6 skipped.
+- `Build arm64 Lite TEST APK (debug signed; skip R8/minify)` succeeded.
+- `Verify arm64 Lite APK` failed before the normal artifact upload. The GitHub job-log download exceeded the connector's 64 MiB decoded-message limit (reported payload ~299.7 MB), so the exact failed shell assertion could not be retrieved through that endpoint.
+- Follow-up pipeline change: always upload a short-lived diagnostic APK artifact immediately after build, search all APK output directories rather than assuming one exact path, and use an ERR trap plus explicit markers for package/version/ABI/native-library/model/signature checks. This allows APK inspection even if a verification assertion fails.
