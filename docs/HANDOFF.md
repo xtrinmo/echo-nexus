@@ -37,3 +37,11 @@ Updated: 2026-12-18
 - Last.fm credentials were removed from the Gradle source and are read from `LASTFM_API_KEY` / `LASTFM_SECRET` environment variables. No credential values are logged or committed.
 - Restored a main-branch-only Pre-release job: after APK verification and Android 15 arm64 emulator smoke, publish tag `v1.4.12-lite.1` with a direct `.apk` asset. Debug/FOSS signing is allowed and must be labelled.
 - The Run #113 compile errors and this correction are being tracked in Issue #17. This commit does not claim CI success or an APK until a passing run and uploaded APK are verified.
+
+
+## Run #114 follow-up
+
+- Run [#114](https://github.com/xtrinmo/echo-nexus/actions/runs/50200146695) passed the Lite compile-classpath gate: no ONNX Runtime dependency appeared on `arm64LiteDebugCompileClasspath`.
+- Lite BeatTracker now compiles without ONNX imports; Run #114 reported no BeatTracker/OrtSession compiler errors.
+- The same run still failed because adding `src/foss/kotlin` as an additional Java source directory did not make the Kotlin Cast stubs visible to the Lite Kotlin compilation. The unresolved symbols remained `CastConnectionHandler` and `CastButton`.
+- Follow-up: copy the existing FOSS no-op Cast API sources into the actual `src/lite/kotlin` source set. No Google Cast/GMS dependency is added; the GMS implementation remains unchanged.

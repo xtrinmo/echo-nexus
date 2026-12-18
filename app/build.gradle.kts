@@ -137,7 +137,6 @@ android {
   // Lite reuses the existing no-GMS/FOSS Cast stubs. Full ONNX beat tracking is
   // compiled only into the full FOSS and GMS variants.
   sourceSets {
-    getByName("lite").java.srcDir("src/foss/kotlin")
     getByName("foss").java.srcDir("src/full/kotlin")
     getByName("gms").java.srcDir("src/full/kotlin")
   }
