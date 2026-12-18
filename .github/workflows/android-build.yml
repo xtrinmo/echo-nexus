@@ -91,12 +91,17 @@ jobs:
     - name: Verify Lite compile classpath excludes ONNX Runtime
       run: |
         set -euo pipefail
-        ./gradlew --no-daemon :app:dependencies --configuration arm64LiteDebugCompileClasspath | tee lite-compile-classpath.txt
-        if grep -Eiq 'onnxruntime|ai\.onnxruntime' lite-compile-classpath.txt; then
-          echo "FAIL: ONNX Runtime leaked onto arm64LiteDebugCompileClasspath"
+        ./gradlew --no-daemon :app:dependencies --configuration arm64LiteDebugCompileClasspath | tee app-lite-compile-classpath.txt
+        ./gradlew --no-daemon :playback:dependencies --configuration liteDebugCompileClasspath | tee playback-lite-compile-classpath.txt
+        if grep -Eiq 'onnxruntime|ai\.onnxruntime' app-lite-compile-classpath.txt playback-lite-compile-classpath.txt; then
+          echo "FAIL: ONNX Runtime leaked onto a Lite compile classpath"
           exit 1
         fi
-        echo "PASS: no ONNX Runtime dependency on Lite compile classpath."
+        if grep -R -nE 'ai\.onnxruntime|OrtEnvironment|OrtSession|OnnxTensor' app/src/main/kotlin app/src/lite/kotlin playback/src/main/kotlin playback/src/lite/kotlin 2>/dev/null; then
+          echo "FAIL: ONNX implementation remains in a main/Lite source set"
+          exit 1
+        fi
+        echo "PASS: Lite app/playback compile classpaths and main/Lite sources contain no ONNX Runtime."
 
     - name: Run Required Unit Tests
       run: |

@@ -28,6 +28,9 @@ android {
     getByName("foss").assets.srcDir("src/main/assets")
     getByName("gms").assets.srcDir("src/main/assets")
     getByName("lite").assets.setSrcDirs(emptyList<String>())
+    // ONNX-backed implementations are compiled only into full FOSS/GMS variants.
+    getByName("foss").java.srcDir("src/full/kotlin")
+    getByName("gms").java.srcDir("src/full/kotlin")
   }
   testOptions {
     unitTests.isReturnDefaultValues = true
@@ -51,11 +54,9 @@ dependencies {
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
-  // Full FOSS/GMS variants ship ONNX Runtime; Lite compiles optional adapters but does not
-  // package the runtime. MusicService skips the neural models in Lite.
+  // Full FOSS/GMS variants alone compile and package ONNX-backed neural analysis.
   "fossImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
   "gmsImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
-  "liteCompileOnly"("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
   // On the PC (unit tests, the mix bench) the desktop build of the same API.
   testImplementation("com.microsoft.onnxruntime:onnxruntime:1.28.0")
 }
