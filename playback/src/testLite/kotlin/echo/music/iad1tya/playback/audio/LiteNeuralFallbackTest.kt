@@ -16,6 +16,16 @@ class LiteNeuralFallbackTest {
   }
 
   @Test
+  fun stemSeparatorDoesNotLoadModelsAndLeavesMixUntouched() {
+    val separator = StemSeparator(emptyMap())
+    try {
+      assertNull(separator.separate(floatArrayOf(0.25f), floatArrayOf(-0.25f)))
+    } finally {
+      separator.close()
+    }
+  }
+
+  @Test
   fun vocalDetectorReturnsNoNeuralSegments() {
     val detector = SileroVocalDetector(byteArrayOf())
     try {
