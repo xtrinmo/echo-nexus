@@ -229,11 +229,17 @@ jobs:
         name: Echo-Nexus-Arm64-Lite-APK
         path: dist
 
-    - name: Enable KVM group permissions
+    - name: Grant runner access to KVM device
       run: |
-        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-        sudo udevadm control --reload-rules
-        sudo udevadm trigger --name-match=kvm
+        set -euo pipefail
+        if [ ! -e /dev/kvm ]; then
+          echo "FAIL: native ARM64 runner does not expose /dev/kvm"
+          exit 1
+        fi
+        sudo chmod 0666 /dev/kvm
+        ls -l /dev/kvm
+        test -r /dev/kvm
+        test -w /dev/kvm
 
     - name: Verify KVM device availability
       run: |
