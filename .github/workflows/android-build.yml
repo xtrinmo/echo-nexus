@@ -274,12 +274,12 @@ jobs:
           exit 1
         fi
         for lib in libecho_dsp.so libusbaudio_driver.so libecho_metadata.so; do
-          if ! printf '%s\n' "$entries" | grep -Fxq "lib/arm64-v8a/$lib"; then
+          if ! grep -Fxq "lib/arm64-v8a/$lib" <<< "$entries"; then
             echo "FAIL: missing native library $lib"
             exit 1
           fi
         done
-        if printf '%s\n' "$entries" | grep -Eq '(^|/)libonnxruntime\.so$|^assets/(beatthis|silero)/'; then
+        if grep -Eq '(^|/)libonnxruntime\.so$|^assets/(beatthis|silero)/' <<< "$entries"; then
           echo "FAIL: Lite APK contains ONNX runtime or neural model assets"
           exit 1
         fi
@@ -287,7 +287,7 @@ jobs:
         while IFS= read -r dex; do
           [ -n "$dex" ] || continue
           dex_count=$((dex_count + 1))
-          if unzip -p "$apk" "$dex" | strings | grep -Fq "ai/onnxruntime"; then
+          if unzip -p "$apk" "$dex" | strings | grep -F "ai/onnxruntime" >/dev/null; then
             echo "FAIL: ONNX Runtime bytecode present in $dex"
             exit 1
           fi
@@ -298,10 +298,10 @@ jobs:
         test -x "$AAPT"
         BADGING="$("$AAPT" dump badging "$apk")"
         echo "APK package metadata: $(printf '%s\n' "$BADGING" | grep '^package:')"
-        if ! printf '%s\n' "$BADGING" | grep -Fq "package: name='echo.music.iad1tya'"; then
+        if ! grep -Fq "package: name='echo.music.iad1tya'" <<< "$BADGING"; then
           echo "FAIL: wrong package name"; exit 1
         fi
-        if ! printf '%s\n' "$BADGING" | grep -Fq "versionCode='174' versionName='1.4.12-lite.1'"; then
+        if ! grep -Fq "versionCode='174' versionName='1.4.12-lite.1'" <<< "$BADGING"; then
           echo "FAIL: wrong version code/name"; exit 1
         fi
 
