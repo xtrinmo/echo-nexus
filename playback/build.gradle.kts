@@ -20,6 +20,17 @@ android {
   productFlavors {
     create("gms") { dimension = "variant" }
     create("foss") { dimension = "variant" }
+    create("lite") { dimension = "variant" }
+  }
+  sourceSets {
+    // Neural models are present only in full FOSS/GMS APKs. Lite receives no model assets.
+    getByName("main").assets.setSrcDirs(emptyList<String>())
+    getByName("foss").assets.srcDir("src/main/assets")
+    getByName("gms").assets.srcDir("src/main/assets")
+    getByName("lite").assets.setSrcDirs(emptyList<String>())
+    // ONNX-backed implementations are compiled only into full FOSS/GMS variants.
+    getByName("foss").java.srcDir("src/full/kotlin")
+    getByName("gms").java.srcDir("src/full/kotlin")
   }
   testOptions {
     unitTests.isReturnDefaultValues = true
@@ -43,8 +54,9 @@ dependencies {
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
-  // Beat This! (beat and downbeat tracking network) runs on ONNX Runtime: the app already ships it.
-  implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+  // Full FOSS/GMS variants alone compile and package ONNX-backed neural analysis.
+  "fossImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+  "gmsImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
   // On the PC (unit tests, the mix bench) the desktop build of the same API.
   testImplementation("com.microsoft.onnxruntime:onnxruntime:1.28.0")
 }

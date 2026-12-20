@@ -112,7 +112,6 @@ import echo.music.iad1tya.constants.DspSpatial8dEnabledKey
 import echo.music.iad1tya.constants.DspSpatial8dSpeedKey
 import echo.music.iad1tya.constants.JioSaavnSourceEnabledKey
 import echo.music.iad1tya.constants.MonochromeSourceEnabledKey
-import echo.music.iad1tya.data.sources.extra.ExtraAudioSources
 import echo.music.iad1tya.constants.EnableBitPerfectUsbDacKey
 import echo.music.iad1tya.constants.EnableDiscordRPCKey
 import echo.music.iad1tya.constants.EnableLastFMScrobblingKey
@@ -344,6 +343,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
   }
 
   private var automixEnabled = false
+  @Volatile private var automixModelLoadStarted = false
   /** Opt-in: in radio queues, move the best-mixing of the next songs up to play next. */
   @Volatile private var automixPickBestNext = false
   /** The song whose next one was already chosen, so the choice is made once per song. */
@@ -1849,61 +1849,6 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
       .distinctUntilChanged()
       .collect(scope) { YTPlayerUtils.forceOpusEnabled = it }
 
-    // Beat This! finds the beats and bars for the mix: loaded once, off the main thread.
-    if (BeatAnalyzer.tracker == null) {
-      scope.launch(Dispatchers.IO) {
-        // A native crash inside the model cannot be caught: it ends the process. Each track call is
-        // marked with a timestamp, and only a death right after one of them is taken for the
-        // model's own: the system (or the user) killing the app later looks exactly the same, and
-        // that is what used to turn Beat This! off for good. Three deaths inside the model do.
-        val guard = getSharedPreferences("automix_tracker", MODE_PRIVATE)
-        val since = guard.getLong("runningSince", 0L)
-        var crashes = guard.getInt("crashes", 0)
-        if (since != 0L) {
-          val lasted = System.currentTimeMillis() - since
-          if (lasted in 0..TRACKER_CRASH_WINDOW_MS) crashes++
-          guard.edit().putLong("runningSince", 0L).putInt("crashes", crashes).commit()
-        }
-        if (crashes >= MAX_TRACKER_CRASHES) {
-          automixLog("beat tracker: Beat This! off ($crashes deaths inside the model), onset statistics instead")
-          return@launch
-        }
-        try {
-          val model =
-            echo.music.iad1tya.playback.audio.BeatThisTracker(
-              assets.open("beatthis/mel_spectrogram.onnx").use { it.readBytes() },
-              assets.open("beatthis/beat_this_small.onnx").use { it.readBytes() },
-            )
-          BeatAnalyzer.tracker =
-            echo.music.iad1tya.playback.audio.BeatTracker { pcm ->
-              guard.edit().putLong("runningSince", System.currentTimeMillis()).commit()
-              try {
-                model.track(pcm)
-              } catch (e: Throwable) {
-                // A window the model refuses (a bad tensor shape, an out of memory) must not fail
-                // the whole analysis: the onset statistics of that song still stand.
-                automixLog("beat tracker: Beat This! failed on a window (${e.javaClass.simpleName}: ${e.message})")
-                null
-              } finally {
-                // It survived this window: whatever it was, the model is not what kills the app.
-                guard.edit().putLong("runningSince", 0L).putInt("crashes", 0).apply()
-              }
-            }
-          automixLog("beat tracker: Beat This! loaded")
-          runCatching {
-              BeatAnalyzer.vocals =
-                echo.music.iad1tya.playback.audio.SileroVocalDetector(
-                  assets.open("silero/silero_vad.onnx").use { it.readBytes() }
-                )
-              automixLog("voice detector: Silero VAD loaded")
-            }
-            .onFailure { automixLog("voice detector: Silero VAD not loaded (${it.message})") }
-        } catch (e: Throwable) {
-          automixLog("beat tracker: Beat This! not loaded (${e.message}), onset statistics instead")
-        }
-      }
-    }
-
     // The mix follows the queue it was started with (see startMixSession).
     activeQueue.collect(scope) { queue ->
       mixStartPending?.let { pick ->
@@ -2427,22 +2372,6 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     val stereoWidener = StereoWidenerAudioProcessor()
     val spatialReverb = SpatialReverbAudioProcessor()
 
-    runBlocking {
-      val skipSilence = dataStore.get(SkipSilenceKey, false)
-      val instantSkip = dataStore.get(SkipSilenceInstantKey, false)
-      silenceProcessor.instantModeEnabled = skipSilence && instantSkip
-      stereoWidener.width = if (dataStore.get(SpatialAudioKey, false)) SPATIAL_AUDIO_WIDTH else 1f
-      val preset =
-        runCatching { ReverbPreset.valueOf(dataStore.get(DspReverbPresetKey, ReverbPreset.OFF.name)) }
-          .getOrDefault(ReverbPreset.OFF)
-      val roomSize = dataStore.get(DspReverbRoomSizeKey, preset.defaultRoomSize)
-      val wet = dataStore.get(DspReverbWetKey, preset.defaultWet)
-      val spatial8d = dataStore.get(DspSpatial8dEnabledKey, false)
-      val speed8d = dataStore.get(DspSpatial8dSpeedKey, 0.14f)
-      val depth8d = dataStore.get(DspSpatial8dDepthKey, 0.75f)
-      dspController.setReverb(preset, roomSize, wet)
-      dspController.setSpatial8d(spatial8d, speed8d, depth8d)
-    }
     dspController.addSpatialReverb(spatialReverb)
 
     val player =
@@ -2454,12 +2383,12 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         .setLoadControl(
           DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-              360_000, // min buffer: 6 minutes (will fetch heavily ahead)
-              360_000, // max buffer: 6 minutes
-              150, // bufferForPlaybackMs: 150ms for near-instant zero-latency startup
-              500, // bufferForPlaybackAfterRebufferMs: 500ms
+              30_000, // balanced minimum for budget phones and variable mobile networks
+              90_000, // cap buffered audio to avoid multi-minute memory/network pressure
+              250, // bufferForPlaybackMs
+              1_000, // bufferForPlaybackAfterRebufferMs
             )
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build(),
         )
         .setHandleAudioBecomingNoisy(true)
@@ -2484,14 +2413,37 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     playerEqProcessors[player] = eqProcessor
 
     player.apply {
-      runBlocking {
-        val offload = dataStore.get(AudioOffload, false)
-        val crossfade = dataStore.get(CrossfadeEnabledKey, false)
-        setOffloadEnabled(if (crossfade) false else offload)
-        skipSilenceEnabled = dataStore.get(SkipSilenceKey, false)
-      }
       addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
       addAnalyticsListener(diagAnalytics)
+    }
+
+    scope.launch(Dispatchers.IO) {
+      val prefs = dataStore.data.first()
+      val skipSilence = prefs[SkipSilenceKey] ?: false
+      val instantSkip = prefs[SkipSilenceInstantKey] ?: false
+      val spatial = prefs[SpatialAudioKey] ?: false
+      val preset =
+        runCatching {
+          ReverbPreset.valueOf(prefs[DspReverbPresetKey] ?: ReverbPreset.OFF.name)
+        }.getOrDefault(ReverbPreset.OFF)
+      val roomSize = prefs[DspReverbRoomSizeKey] ?: preset.defaultRoomSize
+      val wet = prefs[DspReverbWetKey] ?: preset.defaultWet
+      val spatial8d = prefs[DspSpatial8dEnabledKey] ?: false
+      val speed8d = prefs[DspSpatial8dSpeedKey] ?: 0.14f
+      val depth8d = prefs[DspSpatial8dDepthKey] ?: 0.75f
+      val offload = prefs[AudioOffload] ?: false
+      val crossfade = prefs[CrossfadeEnabledKey] ?: false
+
+      withContext(Dispatchers.Main.immediate) {
+        runCatching {
+          silenceProcessor.instantModeEnabled = skipSilence && instantSkip
+          stereoWidener.width = if (spatial) SPATIAL_AUDIO_WIDTH else 1f
+          dspController.setReverb(preset, roomSize, wet)
+          dspController.setSpatial8d(spatial8d, speed8d, depth8d)
+          player.setOffloadEnabled(if (crossfade) false else offload)
+          player.skipSilenceEnabled = skipSilence
+        }
+      }
     }
     return player
   }
@@ -4778,6 +4730,13 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
 
   override fun onPlayerError(error: PlaybackException) {
     super.onPlayerError(error)
+    PlaybackTraceLogger.record(
+      this@MusicService,
+      event = "playback",
+      source = "player",
+      result = "error",
+      errorCode = error.errorCode,
+    )
 
     if (!playerInitialized.value) {
       Timber.tag(TAG).e(error, "Player error occurred but player not initialized")
@@ -5357,9 +5316,9 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     }
   }
 
-  private fun currentPresenceSong(): Song? {
-    val mediaId = player.currentMediaItem?.mediaId ?: return null
-    return runBlocking(Dispatchers.IO) { database.song(mediaId).firstOrNull() }
+  private suspend fun currentPresenceSong(mediaId: String?): Song? {
+    if (mediaId.isNullOrBlank()) return null
+    return database.song(mediaId).firstOrNull()
   }
 
   private fun ensurePresenceManager() {
@@ -5403,7 +5362,12 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
         DiscordPresenceManager.start(
           context = this@MusicService,
           token = key,
-          songProvider = { currentPresenceSong() },
+          songProvider = {
+            val mediaId = withContext(Dispatchers.Main.immediate) {
+              player.currentMediaItem?.mediaId
+            }
+            currentPresenceSong(mediaId)
+          },
           positionProvider = { player.currentPosition },
           isPausedProvider = { !player.isPlaying },
         )
@@ -5431,6 +5395,7 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
             androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
           )
         }
+        PlaybackTraceLogger.record(this@MusicService, "resolve", "local", "selected")
         return@Factory dataSpec
       }
 
@@ -5667,38 +5632,54 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                 ?: queueMeta?.duration?.takeIf { it > 0 }?.times(1000L)
                 ?: trackedDurationMs.takeIf { trackedMediaItem?.mediaId == mediaId && it > 0 }
 
+            val addonResolutionStartedAt = android.os.SystemClock.elapsedRealtime()
             val extStream =
               if (canUseAddon && hasEnabledAddons) {
-                (if (extensionManager.hasEnabledAddons()) {
-                  extensionManager.resolveStream(
-                    knownTitle,
-                    knownArtist,
-                    knownDuration,
-                    mediaId,
-                    dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                val resolved =
+                  com.music.echo.extensions.resolveAddonWithinTimeout {
+                    if (extensionManager.hasEnabledAddons()) {
+                      extensionManager.resolveStream(
+                        knownTitle,
+                        knownArtist,
+                        knownDuration,
+                        mediaId,
+                        dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                      )
+                    } else {
+                      null
+                    }
+                  }
+                val elapsedMs =
+                  android.os.SystemClock.elapsedRealtime() - addonResolutionStartedAt
+                if (resolved == null) {
+                  PlaybackTraceLogger.record(
+                    this@MusicService,
+                    event = "resolve",
+                    source = "addon",
+                    result = "miss_or_timeout_youtube_fallback",
+                    elapsedMs = elapsedMs,
                   )
-                } else null)
-                  ?: ExtraAudioSources.resolveAsAddonStream(
-                    title = knownTitle,
-                    artist = knownArtist,
-                    durationMs = knownDuration,
-                    enableMonochrome = dataStore.get(MonochromeSourceEnabledKey, false),
-                    enableJioSaavn = dataStore.get(JioSaavnSourceEnabledKey, false),
+                } else {
+                  PlaybackTraceLogger.record(
+                    this@MusicService,
+                    event = "resolve",
+                    source = "addon",
+                    result = "selected_external",
+                    elapsedMs = elapsedMs,
                   )
+                }
+                resolved
               } else null
             if (extStream == null && canUseAddon && hasEnabledAddons && extensionManager.isPacing()) {
-              // The add-on host answered "too many requests": this song plays from YouTube now,
-              // and skips the addon for a while, instead of failing its playback.
               markAddonFailed(mediaId, paced = true)
-              android.util.Log.i(
-                "ExtensionManager",
-                "Add-on lookup for $mediaId hit host pacing: playing it from YouTube",
+              PlaybackTraceLogger.record(
+                this@MusicService,
+                event = "resolve",
+                source = "addon",
+                result = "paced_youtube_fallback",
               )
             }
-            Timber.tag("MusicService")
-              .e(
-                "ADDON STREAM RESULT: url=${extStream?.url} format=${extStream?.format} quality=${extStream?.quality} audioQuality=${extStream?.audioQuality}",
-              )
+            Timber.tag("MusicService").d("Add-on stream result present=${extStream != null}")
             if (extStream != null) {
               isAddonStream = true
               val flac = extStream.format.contains("flac", ignoreCase = true)
@@ -5786,11 +5767,19 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                 ),
               )
             } else {
-              YTPlayerUtils.playerResponseForPlayback(
-                videoId = mediaId,
-                audioQuality = youtubeQualityFor(lockedQuality),
-                connectivityManager = connectivityManager,
+              val youtubeResult =
+                YTPlayerUtils.playerResponseForPlayback(
+                  videoId = mediaId,
+                  audioQuality = youtubeQualityFor(lockedQuality),
+                  connectivityManager = connectivityManager,
+                )
+              PlaybackTraceLogger.record(
+                this@MusicService,
+                event = "resolve",
+                source = "youtube",
+                result = if (youtubeResult.isSuccess) "resolved" else "failed",
               )
+              youtubeResult
             }
           }
           .getOrElse { throwable ->
@@ -6490,26 +6479,19 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           .getOrDefault(false)
         val canUseAddon = !isDataSaver && (preferExtensionAudio || audioQuality.permitsAddons())
 
-        val monoEnabled = dataStore.get(MonochromeSourceEnabledKey, false)
-        val saavnEnabled = dataStore.get(JioSaavnSourceEnabledKey, false)
-        if (canUseAddon && (extensionManager.hasEnabledAddons() || monoEnabled || saavnEnabled)) {
+        if (canUseAddon) {
           val extensionStream =
-            (if (extensionManager.hasEnabledAddons()) {
-              extensionManager.resolveStream(
-                knownTitle,
-                knownArtist,
-                knownDuration,
-                mediaId,
-                dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
-              )
-            } else null)
-              ?: ExtraAudioSources.resolveAsAddonStream(
-                title = knownTitle,
-                artist = knownArtist,
-                durationMs = knownDuration,
-                enableMonochrome = monoEnabled,
-                enableJioSaavn = saavnEnabled,
-              )
+            com.music.echo.extensions.resolveAddonWithinTimeout {
+              if (extensionManager.hasEnabledAddons()) {
+                extensionManager.resolveStream(
+                  knownTitle,
+                  knownArtist,
+                  knownDuration,
+                  mediaId,
+                  dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                )
+              } else null
+            }
           if (!isPreferredAddonGenerationCurrent(resolutionGeneration)) return@withContext null
           if (extensionStream != null) return@withContext extensionStream.url
         }
@@ -6526,6 +6508,8 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
           .getOrNull()
           ?.streamUrl
           ?.takeIf { isPreferredAddonGenerationCurrent(resolutionGeneration) }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
       } catch (e: Exception) {
         timber.log.Timber.e(e, "Failed to get stream URL for Cast")
         null
@@ -6614,9 +6598,68 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
     return AutomixPair(currentId, nextId)
   }
 
+  /** Load optional neural models only after the user actually starts Automix. */
+  private fun ensureAutomixModelsLoaded() {
+    if (echo.music.iad1tya.BuildConfig.LITE_BUILD) return
+    if (BeatAnalyzer.tracker != null || automixModelLoadStarted) return
+    automixModelLoadStarted = true
+    scope.launch(Dispatchers.IO) {
+        // A native crash inside the model cannot be caught: it ends the process. Each track call is
+        // marked with a timestamp, and only a death right after one of them is taken for the
+        // model's own: the system (or the user) killing the app later looks exactly the same, and
+        // that is what used to turn Beat This! off for good. Three deaths inside the model do.
+        val guard = getSharedPreferences("automix_tracker", MODE_PRIVATE)
+        val since = guard.getLong("runningSince", 0L)
+        var crashes = guard.getInt("crashes", 0)
+        if (since != 0L) {
+          val lasted = System.currentTimeMillis() - since
+          if (lasted in 0..TRACKER_CRASH_WINDOW_MS) crashes++
+          guard.edit().putLong("runningSince", 0L).putInt("crashes", crashes).commit()
+        }
+        if (crashes >= MAX_TRACKER_CRASHES) {
+          automixLog("beat tracker: Beat This! off ($crashes deaths inside the model), onset statistics instead")
+          return@launch
+        }
+        try {
+          val model =
+            echo.music.iad1tya.playback.audio.BeatThisTracker(
+              assets.open("beatthis/mel_spectrogram.onnx").use { it.readBytes() },
+              assets.open("beatthis/beat_this_small.onnx").use { it.readBytes() },
+            )
+          BeatAnalyzer.tracker =
+            echo.music.iad1tya.playback.audio.BeatTracker { pcm ->
+              guard.edit().putLong("runningSince", System.currentTimeMillis()).commit()
+              try {
+                model.track(pcm)
+              } catch (e: Throwable) {
+                // A window the model refuses (a bad tensor shape, an out of memory) must not fail
+                // the whole analysis: the onset statistics of that song still stand.
+                automixLog("beat tracker: Beat This! failed on a window (${e.javaClass.simpleName}: ${e.message})")
+                null
+              } finally {
+                // It survived this window: whatever it was, the model is not what kills the app.
+                guard.edit().putLong("runningSince", 0L).putInt("crashes", 0).apply()
+              }
+            }
+          automixLog("beat tracker: Beat This! loaded")
+          runCatching {
+              BeatAnalyzer.vocals =
+                echo.music.iad1tya.playback.audio.SileroVocalDetector(
+                  assets.open("silero/silero_vad.onnx").use { it.readBytes() }
+                )
+              automixLog("voice detector: Silero VAD loaded")
+            }
+            .onFailure { automixLog("voice detector: Silero VAD not loaded (${it.message})") }
+        } catch (e: Throwable) {
+          automixLog("beat tracker: Beat This! not loaded (${e.message}), onset statistics instead")
+        }
+    }
+  }
+
   private fun prepareAutomixForCurrentPair() {
     if (!automixEnabled || isCrossfading.value) return
     val pair = currentAutomixPair() ?: return
+    ensureAutomixModelsLoaded()
     maybeAnalyzeBeat(pair.currentId, BeatAnalysisPriority.IMMEDIATE)
     if (pair.nextId != pair.currentId) {
       maybeAnalyzeBeat(pair.nextId, BeatAnalysisPriority.IMMEDIATE)
@@ -9013,22 +9056,17 @@ class MusicService : MediaLibraryService(), Player.Listener, PlaybackStatsListen
                     ?: queueMeta?.duration?.takeIf { it > 0 }?.times(1000L)
 
                 extStream =
-                  (if (extensionManager.hasEnabledAddons()) {
-                    extensionManager.resolveStream(
-                      addonTitle,
-                      addonArtist,
-                      addonDuration,
-                      mediaId,
-                      dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
-                    )
-                  } else null)
-                    ?: ExtraAudioSources.resolveAsAddonStream(
-                      title = addonTitle,
-                      artist = addonArtist,
-                      durationMs = addonDuration,
-                      enableMonochrome = monoPreload,
-                      enableJioSaavn = saavnPreload,
-                    )
+                  com.music.echo.extensions.resolveAddonWithinTimeout {
+                    if (extensionManager.hasEnabledAddons()) {
+                      extensionManager.resolveStream(
+                        addonTitle,
+                        addonArtist,
+                        addonDuration,
+                        mediaId,
+                        dataStore.get(PreferredAudioAddonIdKey, "").takeIf { it.isNotBlank() },
+                      )
+                    } else null
+                  }
                 // A pacing host pauses this prefetch too: the next song's head would only keep it
                 // pacing, and the song plays from YouTube meanwhile.
                 if (extStream == null && extensionManager.isPacing()) {

@@ -45,7 +45,7 @@ object DiscordPresenceManager {
 
   private var lastStartContext: Context? = null
   private var lastToken: String? = null
-  private var lastSongProvider: (() -> Song?)? = null
+  private var lastSongProvider: (suspend () -> Song?)? = null
   private var lastPositionProvider: (() -> Long)? = null
   private var lastIsPausedProvider: (() -> Boolean)? = null
   private var consecutiveFailures = 0
@@ -182,7 +182,7 @@ object DiscordPresenceManager {
   fun start(
     context: Context,
     token: String,
-    songProvider: () -> Song?,
+    songProvider: suspend () -> Song?,
     positionProvider: () -> Long,
     isPausedProvider: () -> Boolean,
   ) {
@@ -305,9 +305,11 @@ object DiscordPresenceManager {
     refreshJob?.cancel()
     refreshJob = activeScope.launch {
       try {
-        val (song, positionMs, isPaused) =
+        // Room-backed song lookup is suspendable and must never run on Main.
+        val song = withContext(Dispatchers.IO) { songProvider() }
+        val (positionMs, isPaused) =
           withContext(Dispatchers.Main.immediate) {
-            Triple(songProvider(), positionProvider(), isPausedProvider())
+            positionProvider() to isPausedProvider()
           }
         updatePresence(
           context = context,

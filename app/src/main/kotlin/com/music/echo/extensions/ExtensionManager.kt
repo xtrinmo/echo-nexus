@@ -15,12 +15,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+
+/** Hard upper bound for add-on-first playback resolution; null means use YouTube. */
+internal const val ADDON_RESOLUTION_TIMEOUT_MS = 8_000L
+
+internal fun isAddonPacingStatus(code: Int): Boolean = code == 429 || code == 503
+
+internal suspend fun <T> resolveAddonWithinTimeout(
+  timeoutMs: Long = ADDON_RESOLUTION_TIMEOUT_MS,
+  resolve: suspend () -> T?,
+): T? = withTimeoutOrNull(timeoutMs.coerceIn(1L, ADDON_RESOLUTION_TIMEOUT_MS)) { resolve() }
 
 @Serializable
 data class AddonEndpoint(
@@ -118,11 +136,10 @@ constructor(
     /** The host answered 429/503: recorded once, so the caller can skip it for a while. */
     @androidx.annotation.VisibleForTesting
     internal fun noteRateLimit(code: Int, now: Long = System.currentTimeMillis()) {
+        if (!isAddonPacingStatus(code)) return
         lastRateLimitAtMs = now
         android.util.Log.i("ExtensionManager", "Add-on host is pacing requests (HTTP $code)")
     }
-
-    private fun isPacingStatus(code: Int): Boolean = code == 429 || code == 503
 
   fun sanitizeUrl(url: String): String {
     var u = url.trim()
@@ -154,14 +171,14 @@ constructor(
       try {
         val manifestUrl = "${baseUrl.removeSuffix("/")}/manifest.json"
         val request = Request.Builder().url(manifestUrl).build()
-        val response = httpClient.newCall(request).execute()
-        response.use { res ->
-          val body = res.body?.string()
-          if (res.isSuccessful && !body.isNullOrEmpty()) {
-            val manifest = json.decodeFromString<AddonManifest>(body)
-            if (manifest.name.isNotBlank()) return@withContext manifest.name
-          }
+        val response = executeRequest(request)
+        val body = response.body
+        if (response.isSuccessful && !body.isNullOrEmpty()) {
+          val manifest = json.decodeFromString<AddonManifest>(body)
+          if (manifest.name.isNotBlank()) return@withContext manifest.name
         }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
       } catch (e: Exception) {
         android.util.Log.w(
           "ExtensionManager",
@@ -250,8 +267,9 @@ constructor(
           val baseUrl = baseUrlFor(addon)
           val searchUrl = "${baseUrl.removeSuffix("/")}/search?q=${encodeQuery(query)}"
           val request = Request.Builder().url(searchUrl).build()
-          val response = httpClient.newCall(request).execute()
-          val body = response.body?.string()
+          val response = executeRequest(request)
+          if (isPacing()) return@withContext results
+          val body = response.body
 
           if (response.isSuccessful && !body.isNullOrEmpty()) {
             val addonResponse: AddonSearchResponse = json.decodeFromString(body)
@@ -268,6 +286,8 @@ constructor(
               },
             )
           }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
         } catch (e: Exception) {
           e.printStackTrace()
         }
@@ -289,13 +309,15 @@ constructor(
         val streamUrlReq =
           "${baseUrl.removeSuffix("/")}/stream/${Uri.encode(trackId)}?quality=LOSSLESS"
         val request = Request.Builder().url(streamUrlReq).build()
-        val response = httpClient.newCall(request).execute()
-        val body = response.body?.string()
+        val response = executeRequest(request)
+        val body = response.body
 
         if (response.isSuccessful && !body.isNullOrEmpty()) {
           val streamRes: AddonStreamResponse = json.decodeFromString(body)
           return@withContext streamRes.url
         }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
       } catch (e: Exception) {
         e.printStackTrace()
       }
@@ -303,6 +325,45 @@ constructor(
     }
 
   private fun cleanTitleForSearch(title: String): String = TrackMatcher.cleanTitleForSearch(title)
+
+  private data class AddonHttpResponse(
+    val code: Int,
+    val message: String,
+    val isSuccessful: Boolean,
+    val body: String?,
+  )
+
+  private suspend fun executeRequest(request: Request): AddonHttpResponse =
+    suspendCancellableCoroutine { continuation ->
+      val call = httpClient.newCall(request)
+      continuation.invokeOnCancellation { call.cancel() }
+      call.enqueue(
+        object : Callback {
+          override fun onFailure(call: Call, e: IOException) {
+            if (continuation.isActive) continuation.resumeWithException(e)
+          }
+
+          override fun onResponse(call: Call, response: Response) {
+            val result =
+              try {
+                response.use {
+                  AddonHttpResponse(
+                    code = it.code,
+                    message = it.message,
+                    isSuccessful = it.isSuccessful,
+                    body = it.body?.string(),
+                  )
+                }
+              } catch (e: Exception) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+                return
+              }
+            if (isAddonPacingStatus(result.code)) noteRateLimit(result.code)
+            if (continuation.isActive) continuation.resume(result)
+          }
+        },
+      )
+    }
 
   /**
    * Resolves a playable add-on stream for the requested track.
@@ -364,7 +425,9 @@ constructor(
             val searchUrl = "${searchBase.removeSuffix("/")}/search?q=${encodeQuery(query)}"
             val searchResponse =
               try {
-                httpClient.newCall(Request.Builder().url(searchUrl).build()).execute()
+                executeRequest(Request.Builder().url(searchUrl).build())
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
               } catch (e: Exception) {
                 if (isHostUnreachable(e)) {
                   android.util.Log.e(
@@ -382,27 +445,29 @@ constructor(
                 continue
               }
 
+            if (isPacing()) return@withContext null
+
             val currentMatch =
               try {
-                searchResponse.use { response ->
-                  val body = response.body?.string()
-                  if (!response.isSuccessful || body.isNullOrEmpty()) {
-                    android.util.Log.e(
-                      "ExtensionManager",
-                      "Search failed: ${response.code} from $searchBase",
-                    )
-                    null
-                  } else {
-                    selectBestMatch(
-                      json.decodeFromString<AddonSearchResponse>(body).tracks,
-                      wantTitle,
-                      wantArtist,
-                      duration,
-                    )
-                  }
+                val body = searchResponse.body
+                if (!searchResponse.isSuccessful || body.isNullOrEmpty()) {
+                  android.util.Log.e(
+                    "ExtensionManager",
+                    "Search failed: ${searchResponse.code}",
+                  )
+                  null
+                } else {
+                  selectBestMatch(
+                    json.decodeFromString<AddonSearchResponse>(body).tracks,
+                    wantTitle,
+                    wantArtist,
+                    duration,
+                  )
                 }
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
               } catch (e: Exception) {
-                android.util.Log.e("ExtensionManager", "Add-on response failed for $searchBase", e)
+                android.util.Log.e("ExtensionManager", "Add-on response parsing failed", e)
                 null
               }
 
@@ -428,25 +493,24 @@ constructor(
             "${searchBase.removeSuffix("/")}/stream/${Uri.encode(matchedTrack.id)}?quality=LOSSLESS"
           val streamData = fetchStream(streamUrlReq)
           if (streamData != null) return@withContext streamData
+          if (isPacing()) return@withContext null
         }
       }
       null
     }
 
-  private fun fetchStream(url: String): AddonStreamResponse? =
+  private suspend fun fetchStream(url: String): AddonStreamResponse? =
     try {
-      httpClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
-        val body = response.body?.string()
-        if (response.isSuccessful && !body.isNullOrEmpty()) {
-          json.decodeFromString<AddonStreamResponse>(body)
-        } else {
-          android.util.Log.e(
-            "ExtensionManager",
-            "Stream request failed: ${response.code} ${response.message}",
-          )
-          null
-        }
+      val response = executeRequest(Request.Builder().url(url).build())
+      val body = response.body
+      if (response.isSuccessful && !body.isNullOrEmpty()) {
+        json.decodeFromString<AddonStreamResponse>(body)
+      } else {
+        android.util.Log.e("ExtensionManager", "Add-on stream request failed: ${response.code}")
+        null
       }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
     } catch (e: Exception) {
       android.util.Log.e("ExtensionManager", "Add-on stream request failed", e)
       null

@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import echo.music.iad1tya.LocalPlayerAwareWindowInsets
+import echo.music.iad1tya.playback.PlaybackTraceLogger
 import echo.music.iad1tya.R
 import echo.music.iad1tya.echomusic.updater.getUpdateAvailableState
 import echo.music.iad1tya.ui.component.IconButton
@@ -364,6 +365,18 @@ fun SettingsScreen(
               }
             }
           },
+        ),
+      )
+    }
+    if (matches("playback trace", "share playback log", "diagnostics")) {
+      add(
+        Material3SettingsItem(
+          icon = painterResource(R.drawable.bug_report),
+          title = { Text("Share playback trace") },
+          description = {
+            Text("Export redacted playback diagnostics without song titles, URLs, tokens or cookies")
+          },
+          onClick = { PlaybackTraceLogger.share(context) },
         ),
       )
     }

@@ -25,6 +25,7 @@ import android.widget.FrameLayout
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import echo.music.iad1tya.spotify.SpotifyAuth
+import echo.music.iad1tya.utils.clearPlaybackWebAuthSession
 
 internal fun createSpotifyLoginWebView(
   container: FrameLayout,
@@ -58,8 +59,8 @@ internal fun createSpotifyLoginWebView(
         onActiveWebViewChanged = onActiveWebViewChanged,
       )
     onActiveWebViewChanged(this)
-    cookieManager.removeAllCookies(null)
-    cookieManager.flush()
+    // Clear only Spotify cookies/storage. YouTube PoTokenWebView state must survive.
+    clearPlaybackWebAuthSession(container.context)
     loadUrl(SpotifyAuth.LOGIN_URL)
   }
 }

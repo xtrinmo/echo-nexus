@@ -45,7 +45,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import timber.log.Timber
@@ -117,7 +116,12 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
     AppContextHolder.initialize(this)
     NewEpisodesWorker.schedule(this)
     echo.music.iad1tya.utils.cipher.CipherDeobfuscator.initialize(this)
-    echo.music.iad1tya.utils.YTPlayerUtils.initialize()
+    // PoToken WebView creation is deliberately deferred so WebView startup cannot compete
+    // with the first activity frame. It still runs on Main, as required by WebView.
+    applicationScope.launch(Dispatchers.Main.immediate) {
+      kotlinx.coroutines.delay(1_500)
+      echo.music.iad1tya.utils.YTPlayerUtils.initialize()
+    }
 
     if (BuildConfig.DEBUG) {
       Timber.plant(Timber.DebugTree())
@@ -361,19 +365,9 @@ class App : Application(), SingletonImageLoader.Factory, Configuration.Provider 
   @Volatile private var cachedCoilCacheSize: Int? = null
 
   override fun newImageLoader(context: PlatformContext): ImageLoader {
-    val cacheSize =
-      cachedCoilCacheSize
-        ?: runBlocking {
-          dataStore.data
-            .map {
-              (try {
-                it[MaxImageCacheSizeKey]
-              } catch (e: Exception) {
-                null
-              }) ?: 512
-            }
-            .first()
-        }
+    // Cache-size preference is prefetched asynchronously in onCreate; never block the
+    // ImageLoader factory (normally called from the UI thread) if that read is still pending.
+    val cacheSize = cachedCoilCacheSize ?: 512
     return ImageLoader.Builder(this)
       .apply {
         crossfade(true)

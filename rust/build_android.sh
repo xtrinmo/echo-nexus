@@ -70,12 +70,18 @@ build_abi() {
   rustup target list --installed | grep -Fxq "$rust_target" ||
     fail "Rust target $rust_target is not installed. Run: rustup target add $rust_target"
 
-  echo "=== Building $android_abi ($rust_target) with $HOST_TAG, API $API_LEVEL ==="
+  if [[ "${VERIFY_ONLY:-0}" == "1" ]]; then
+    echo "=== Verifying committed $android_abi JNI libraries ($rust_target) ==="
+  else
+    echo "=== Building $android_abi ($rust_target) with $HOST_TAG, API $API_LEVEL ==="
+  fi
   export "CC_$target_key=$linker"
   export "AR_$target_key=$TOOLCHAIN/llvm-ar"
   export "CARGO_TARGET_${target_key_upper}_LINKER=$linker"
 
-  cargo build --locked --manifest-path "$RUST_DIR/Cargo.toml" --release --target "$rust_target"
+  if [[ "${VERIFY_ONLY:-0}" != "1" ]]; then
+    cargo build --locked --manifest-path "$RUST_DIR/Cargo.toml" --release --target "$rust_target"
+  fi
 
   local target_out="$RUST_DIR/target/$rust_target/release"
   local -a libraries=(
@@ -107,11 +113,17 @@ build_abi() {
     local remainder="${entry#*:}"
     local destination="${remainder%%:*}"
     local symbols_csv="${remainder#*:}"
-    local built="$target_out/$source"
-    [[ -s "$built" ]] || fail "Expected Rust library was not produced: $built"
-    mkdir -p "$(dirname "$destination")"
-    install -m 0644 "$built" "$destination"
-    [[ -s "$destination" ]] || fail "Copied JNI library is empty: $destination"
+    local built
+    if [[ "${VERIFY_ONLY:-0}" == "1" ]]; then
+      built="$destination"
+      [[ -s "$built" ]] || fail "Committed JNI library is missing or empty: $built"
+    else
+      built="$target_out/$source"
+      [[ -s "$built" ]] || fail "Expected Rust library was not produced: $built"
+      mkdir -p "$(dirname "$destination")"
+      install -m 0644 "$built" "$destination"
+      [[ -s "$destination" ]] || fail "Copied JNI library is empty: $destination"
+    fi
 
     local machine
     machine="$("$readelf" -h "$destination" | awk -F: '/^[[:space:]]*Machine:/ { sub(/^[[:space:]]*/, "", $2); print $2; exit }')"
@@ -140,14 +152,27 @@ build_abi() {
   done
 }
 
-build_abi "aarch64-linux-android" "arm64-v8a" "aarch64-linux-android"
-build_abi "armv7-linux-androideabi" "armeabi-v7a" "armv7a-linux-androideabi"
-build_abi "x86_64-linux-android" "x86_64" "x86_64-linux-android"
-build_abi "i686-linux-android" "x86" "i686-linux-android"
+# Default to all supported ABIs for local/full builds. CI Lite sets ANDROID_ABIS=arm64-v8a.
+IFS=',' read -r -a selected_abis <<< "${ANDROID_ABIS:-arm64-v8a,armeabi-v7a,x86_64,x86}"
+manifest_dir="$ROOT_DIR/build/reports/rust-android-native"
+mkdir -p "$manifest_dir"
+manifest="$manifest_dir/manifest.txt"
+: > "$manifest"
 
-manifest="$ROOT_DIR/build/reports/rust-android-native/manifest.txt"
+for android_abi in "${selected_abis[@]}"; do
+  case "$android_abi" in
+    arm64-v8a) build_abi "aarch64-linux-android" "arm64-v8a" "aarch64-linux-android" ;;
+    armeabi-v7a) build_abi "armv7-linux-androideabi" "armeabi-v7a" "armv7a-linux-androideabi" ;;
+    x86_64) build_abi "x86_64-linux-android" "x86_64" "x86_64-linux-android" ;;
+    x86) build_abi "i686-linux-android" "x86" "i686-linux-android" ;;
+    *) fail "Unsupported Android ABI in ANDROID_ABIS: $android_abi" ;;
+  esac
+done
+
 [[ -s "$manifest" ]] || fail "Rust Android artifact manifest is missing or empty."
 manifest_count="$(wc -l < "$manifest" | tr -d ' ')"
-[[ "$manifest_count" == "12" ]] || fail "Expected 12 verified JNI libraries, found $manifest_count."
-echo "=== Verified exactly 12 Rust Android JNI libraries across four ABIs ==="
+expected_count="$(( ${#selected_abis[@]} * 3 ))"
+[[ "$manifest_count" == "$expected_count" ]] ||
+  fail "Expected $expected_count verified JNI libraries, found $manifest_count."
+echo "=== Verified $manifest_count Rust Android JNI libraries across ${#selected_abis[@]} ABI(s) ==="
 cat "$manifest"
